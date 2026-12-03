@@ -8,7 +8,8 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Float64MultiArray
 
-from .logic import CLASSES, COLOR_FILE, classify, load_colors, nearest, valid_rgb
+from .logic import (CLASSES, COLOR_FILE, calibration_warnings, classify,
+                    color_features, confirmed_line, load_colors, nearest, valid_rgb)
 
 SAMPLES = 30
 SAMPLE_TIMEOUT = 15.0
@@ -41,8 +42,13 @@ class ColorReader(Node):
                     print('Waiting for fresh /mean_img_rgb', flush=True)
                 else:
                     name, dist = nearest(self.latest, means)
-                    print(f'RGB {[round(x, 1) for x in self.latest]} -> {classify(self.latest, means)}'
-                          f'   (nearest {name}, distance {dist:.0f})', flush=True)
+                    red, bg, rg = color_features(self.latest)
+                    label = classify(self.latest, means)
+                    if label == 'line' and not confirmed_line(self.latest, means):
+                        label = 'unknown (does not confirm a line gap)'
+                    print(f'RGB {[round(x, 1) for x in self.latest]} -> {label}'
+                          f'   (raw gate: nearest {name}, distance {dist:.0f}; '
+                          f'r={red:.4f}, b-g={bg:.4f}, r-g={rg:.4f})', flush=True)
                 next_print = now + 0.5
 
 
@@ -67,6 +73,8 @@ def run(calibrate, args=None):
                 means[color] = [sum(s[i] for s in node.samples[:SAMPLES])/SAMPLES for i in range(3)]
                 node.samples = None
                 print(f'{color}: {means[color]}', flush=True)
+            for warning in calibration_warnings(means):
+                node.get_logger().warning(warning)
             temporary = COLOR_FILE.with_suffix('.json.tmp')
             temporary.write_text(json.dumps(means, indent=2) + '\n')
             temporary.replace(COLOR_FILE)
@@ -75,6 +83,8 @@ def run(calibrate, args=None):
         else:
             means, warning = load_colors()
             if warning:
+                node.get_logger().warning(warning)
+            for warning in calibration_warnings(means):
                 node.get_logger().warning(warning)
             node.monitor(means)
     except (KeyboardInterrupt, EOFError):

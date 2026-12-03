@@ -10,7 +10,8 @@ from rclpy.utilities import remove_ros_args
 from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import PID, Route, classify, load_colors, sensors_fresh, valid_rgb
+from .logic import (PID, Route, calibration_warnings, classify, confirmed_line, load_colors,
+                    sensors_fresh, valid_rgb)
 
 # ---- Tunable constants (Remote PC) ----
 SPEED = 0.05           # forward speed on straight tape [m/s]
@@ -23,6 +24,9 @@ STEER_ON_PATCH = True  # keep following the tape while a patch is in view (the c
                        # looks far ahead, so "on patch" starts well before the robot is on it)
 CENTER = 320
 DEBOUNCE = 4           # consecutive frames needed to switch between patch and line
+PATCH_CONFIRM_SECONDS = 0.5  # sustained patch readings before counting an arrival
+LINE_CONFIRM_SECONDS = 1.0   # sustained real tape/floor before allowing another arrival
+LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a line gap
 PATCH_MAX_DIST = 25.0  # RGB distance to a calibrated patch colour to count as that patch
 NUM_OFFICES = 11
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
@@ -35,10 +39,12 @@ WARNING_INTERVAL = 2.0
 class RouteFollower(Node):
     def __init__(self, offices):
         super().__init__('route_follower')
-        self.route = Route(offices, DEBOUNCE)
+        self.route = Route(offices, DEBOUNCE, PATCH_CONFIRM_SECONDS, LINE_CONFIRM_SECONDS)
         self.pid = PID(KP, KI, KD, MAX_TURN)
         self.means, warning = load_colors()
         if warning:
+            self.get_logger().warning(warning)
+        for warning in calibration_warnings(self.means):
             self.get_logger().warning(warning)
         self.line_time = self.rgb_time = None
         self.line_idx = CENTER
@@ -65,7 +71,9 @@ class RouteFollower(Node):
         if not sensors_fresh(now, self.line_time, self.rgb_time, STALE_SECONDS):
             return
         old_state = self.route.state
-        reached = self.route.observe(classify(msg.data, self.means, PATCH_MAX_DIST))
+        reached = self.route.observe(
+            classify(msg.data, self.means, PATCH_MAX_DIST), now,
+            line_confirmed=confirmed_line(msg.data, self.means, LINE_MAX_DIST))
         if old_state != self.route.state:
             self.pid.reset()
         if reached:

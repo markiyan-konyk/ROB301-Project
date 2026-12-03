@@ -143,20 +143,57 @@ the symlink install, Python edits need no rebuild.
 | `STEER_ON_PATCH` | True | Keep following the tape while a patch is in view (the colour reading looks far ahead). Set False only if the robot wanders while crossing patches |
 | `CENTER` | 320 | Center of the 640-pixel camera image |
 | `DEBOUNCE` | 4 frames | Consecutive patch-vs-line readings required to switch state |
+| `PATCH_CONFIRM_SECONDS` | 0.5 s | Minimum continuous patch-reading duration before counting; also requires four frames |
+| `LINE_CONFIRM_SECONDS` | 1.0 s | Minimum continuous confirmed tape/floor duration before allowing the next arrival; also requires four frames |
+| `LINE_MAX_DIST` | 25 | Maximum RGB distance to the line reference to confirm a real gap between offices |
 | `PATCH_MAX_DIST` | 25 | A reading counts as a patch only within this RGB distance of the calibrated patch colour. Half-visible patches mix with the floor and otherwise read as yellow (extra offices). Raise it if real patches are missed, lower it if extra offices appear |
 | `NUM_OFFICES` | 11 | Default arrival count; overridden by positional `N` |
 | `MAP` | Offices 2..12 | Editable course map for reference; not used for localization |
 | `CONTROL_HZ`, `STALE_SECONDS` | 20 Hz, 1 s | Control frequency and sensor timeout |
 
-The colour logged for an office is the majority of its patch frames. A patch hue
-changing to another patch hue does not count another office.
+### Colour identification
 
-`color_monitor` prints the nearest colour and its distance: use it to set
+D2 uses calibrated if/else comparisons to identify patch colours. Divide R, G,
+and B by R+G+B to obtain channel shares r, g, b, then:
+
+1. Compare r with a threshold between the blue/green and yellow/orange references.
+2. In the yellow/orange branch, compare r-g with the midpoint of their calibrated
+   r-g values to choose yellow or orange.
+3. In the blue/green branch, compare b-g with the midpoint of their calibrated
+   b-g values to choose blue or green.
+
+The comparison direction comes from calibration, so blue need not have B as its
+largest raw channel. Existing `~/rob301_colors.json` files still work. Calibration
+and node startup warn when reference colours are too similar or fail these rules.
+If the warm/cool reference ranges overlap, the rules return `line`; recalibrate.
+
+These channel shares are unchanged by uniform brightness scaling. However, the
+lab-tested raw RGB gate still applies: the nearest reference must be a patch, and
+the reading must be within `PATCH_MAX_DIST` of both that reference and the colour
+chosen by the rules. This preserves rejection of partially visible patch/floor
+mixtures, but large brightness changes can still make a real patch read `line`.
+Coloured lighting, camera white balance changes, and nearly identical blue/green
+readings are not solved by normalization. Recalibrate under the demo lighting.
+
+An arrival needs at least four consecutive patch readings spanning 0.5 seconds.
+The logged colour is the majority of those confirmation readings; later frames
+do not revise the log. Before another arrival is allowed, at least four consecutive
+readings spanning 1.0 second must have `line` as their nearest reference and be
+within `LINE_MAX_DIST` of it. A rejected patch/floor mixture is labelled `unknown`
+in the colour monitor; it breaks pending confirmation but does not
+allow another office count. Sensor timeouts also clear pending confirmation.
+Consecutive offices of the same colour still count separately after a real line gap.
+These durations are starting values requiring a course trial: too long can miss
+short patches/gaps, too short can allow flicker. The camera still sees ahead, so
+confirmation does not establish the robot's physical position on the patch.
+
+`color_monitor` prints the final rule classification, the raw gate's nearest colour
+and distance, and the normalized comparison values r, b-g, r-g. Use the distance to set
 `PATCH_MAX_DIST` (robot fully on a patch: distance well below 25; half on: above).
 Known issue: on our robot blue and green patches read almost the same (about 8 RGB
 units apart, versus 60+ between any patch and the tape). That is fine for D2 (it only
-counts patches) but matters for D3. Both transitions require four frames agreeing
-on patch versus line. If either sensor stops arriving for over one second, the
+counts patches) but matters for D3. Both transitions require four frames and the
+confirmation durations above. If either sensor stops arriving for over one second, the
 controller stops and warns; it resumes when both are fresh. Pending debounce and
 PID history reset during a stale-data stop.
 
@@ -197,7 +234,9 @@ PID history reset during a stale-data stop.
 python3 d2_full_route/test_logic.py
 ```
 
-Logic assertions cover classifications, bad calibration files, noise/debounce,
+Logic assertions cover calibrated comparisons, brightness scaling, ambiguous
+references, patch/floor mixture rejection, bad calibration files, noise/debounce,
+timed arrival confirmation, unknown gaps, duplicate suppression and stale resets,
 consecutive same-color offices, a complete lap, custom counts, permanent completion,
 PID math/clipping/reset, and missing/stale inputs. Python compilation and Bash
 syntax are checked locally. ROS/colcon, SSH setup and GNOME terminal launching,

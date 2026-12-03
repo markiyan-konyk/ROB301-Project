@@ -39,12 +39,71 @@ def nearest(rgb, means):
     return name, math.dist(rgb, means[name])
 
 
+def color_features(rgb):
+    """Brightness-normalized (red share, blue-minus-green, red-minus-green)."""
+    if not valid_rgb(rgb):
+        raise ValueError('invalid RGB sample')
+    total = sum(rgb)
+    if total == 0:
+        return (0.0, 0.0, 0.0)
+    r, g, b = (channel / total for channel in rgb)
+    return r, b-g, r-g
+
+
+def patch_color(rgb, means):
+    """Explicit calibrated if/else rules; no nearest-colour selection here."""
+    features = {c: color_features(means[c]) for c in CLASSES[:-1]}
+    red, blue_green, red_green = color_features(rgb)
+    # Put the boundary between the warm and cool reference ranges.
+    cool_max = max(features[c][0] for c in ('blue', 'green'))
+    warm_min = min(features[c][0] for c in ('yellow', 'orange'))
+    if cool_max >= warm_min or sum(rgb) == 0:
+        return 'line'  # Calibration cannot support this decision tree.
+    if red > (cool_max + warm_min) / 2:
+        yellow, orange = features['yellow'][2], features['orange'][2]
+        if yellow == orange:
+            return 'line'
+        if (red_green - (yellow + orange) / 2) * (orange - yellow) > 0:
+            return 'orange'
+        return 'yellow'
+    blue, green = features['blue'][1], features['green'][1]
+    if blue == green:
+        return 'line'
+    if (blue_green - (blue + green) / 2) * (blue - green) > 0:
+        return 'blue'
+    return 'green'
+
+
+def calibration_warnings(means):
+    """Flag unusable rules and close colour references before a driving trial."""
+    warnings = []
+    for color in CLASSES[:-1]:
+        if patch_color(means[color], means) != color:
+            warnings.append(f'{color} reference fails the colour rules; recalibrate placement/lighting.')
+    for first, second, feature in [('blue', 'green', 1), ('yellow', 'orange', 2)]:
+        gap = abs(color_features(means[first])[feature] - color_features(means[second])[feature])
+        if gap < 0.02:
+            warnings.append(f'{first}/{second} comparison differs by only {gap:.4f}; '
+                            'small camera changes may swap these colours.')
+    return warnings
+
+
 def classify(rgb, means, max_dist=PATCH_MAX_DIST):
-    """Nearest class; a patch farther than max_dist from its mean is treated as 'line'."""
-    name, dist = nearest(rgb, means)
-    if name != 'line' and dist > max_dist:
+    """Keep the lab-tested patch gate, then identify hue using channel comparisons."""
+    nearest_name, dist = nearest(rgb, means)
+    if nearest_name == 'line' or dist > max_dist:
+        return 'line'
+    name = patch_color(rgb, means)
+    # A rule must not assign a colour far from its own calibrated reference.
+    if name == 'line' or math.dist(rgb, means[name]) > max_dist:
         return 'line'
     return name
+
+
+def confirmed_line(rgb, means, max_dist=PATCH_MAX_DIST):
+    """Unknown/mixed colours are not evidence that we have left an office."""
+    name, dist = nearest(rgb, means)
+    return name == 'line' and dist <= max_dist
 
 
 class PID:
@@ -70,10 +129,13 @@ class PID:
 
 
 class Route:
-    def __init__(self, offices=11, debounce=3):
+    def __init__(self, offices=11, debounce=3, patch_seconds=0.0, line_seconds=0.0):
         if offices < 1 or debounce < 1:
             raise ValueError('offices and debounce must be positive')
         self.target, self.debounce = offices, debounce
+        if not all(math.isfinite(t) and t >= 0 for t in (patch_seconds, line_seconds)):
+            raise ValueError('confirmation durations must be finite and nonnegative')
+        self.patch_seconds, self.line_seconds = patch_seconds, line_seconds
         self.state = 'ON_PATCH'
         self.count = 0
         self.reset_pending()
@@ -82,21 +144,31 @@ class Route:
         self.pending = None
         self.frames = 0
         self.votes = []
+        self.pending_since = None
 
-    def observe(self, color):
-        """Call once per fresh RGB frame; return a reached patch's color (majority of its frames)."""
+    def observe(self, color, now=None, line_confirmed=True):
+        """Confirm arrivals and real line gaps; unknown readings break confirmation."""
         if color not in CLASSES:
             raise ValueError('unknown color')
         if self.state == 'DONE':
+            return None
+        if now is None:
+            if self.patch_seconds or self.line_seconds:
+                raise ValueError('timed confirmation requires a timestamp')
+            now = 0.0
+        if color == 'line' and not line_confirmed:
+            self.reset_pending()
             return None
         kind = 'line' if color == 'line' else 'patch'
         if kind == self.pending:
             self.frames += 1
         else:
             self.pending, self.frames, self.votes = kind, 1, []
-        if kind == 'patch':
+            self.pending_since = now
+        if kind == 'patch' and self.state == 'FOLLOW_LINE':
             self.votes.append(color)
-        if self.frames < self.debounce:
+        duration = self.line_seconds if kind == 'line' else self.patch_seconds
+        if self.frames < self.debounce or now-self.pending_since < duration:
             return None
         if self.state == 'ON_PATCH' and kind == 'line':
             self.state = 'FOLLOW_LINE'

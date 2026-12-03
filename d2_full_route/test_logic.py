@@ -5,7 +5,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src/route_follower'))
-from route_follower.logic import (DEFAULT_COLORS, PID, Route, classify, load_colors,
+from route_follower.logic import (DEFAULT_COLORS, PID, Route, calibration_warnings,
+                                  classify, confirmed_line, load_colors, patch_color,
                                   sensors_fresh, valid_rgb)
 
 
@@ -87,11 +88,32 @@ def main():
            'yellow': [199.6, 170.6, 151.8], 'orange': [250.3, 124.9, 101.3],
            'line': [150.8, 133.5, 140.9]}
 
+    for means in (DEFAULT_COLORS, lab):
+        for color in ('blue', 'green', 'yellow', 'orange'):
+            assert classify(means[color], means) == color
+            # Hue comparisons survive uniform brightness scaling. The raw gate
+            # intentionally limits the full classifier's brightness tolerance.
+            for scale in (.5, .8, 1.0):
+                assert patch_color([x*scale for x in means[color]], means) == color
+            assert classify([x*.97 for x in means[color]], means) == color
+        assert classify([0, 0, 0], means) == 'line'
+        assert classify([255, 255, 255], means) == 'line'
+    assert calibration_warnings(lab)  # Blue/green separation is small on our robot.
+    assert not calibration_warnings(DEFAULT_COLORS)
+    identical = dict(lab, green=lab['blue'])
+    assert patch_color(lab['blue'], identical) == 'line'
+    assert calibration_warnings(identical)
+    overlapping = dict(lab, yellow=lab['green'])
+    assert patch_color(lab['orange'], overlapping) == 'line'
+    assert calibration_warnings(overlapping)
+
     def mix(patch, f):
         return [f*a + (1-f)*b for a, b in zip(lab[patch], lab['line'])]
 
     assert classify(mix('blue', .5), lab) == 'line'      # was 'yellow'
     assert classify(mix('orange', .5), lab) == 'line'    # was 'yellow'
+    assert not confirmed_line(mix('orange', .5), lab)
+    assert confirmed_line(lab['line'], lab)
     assert classify(lab['yellow'], lab) == 'yellow'
     lap = Route(3, debounce=4)
     for _ in range(4):
@@ -105,6 +127,47 @@ def main():
             if hit:
                 reported.append(hit)
     assert reported == ['blue', 'orange', 'yellow'], reported
+
+    # Fast camera frames alone must not confirm a patch or a line gap.
+    timed = Route(2, debounce=4, patch_seconds=.5, line_seconds=1.0)
+    for t in (0, .1, .2, .3):
+        timed.observe('line', t)
+    assert timed.state == 'ON_PATCH'
+    timed.observe('line', 1.0)
+    assert timed.state == 'FOLLOW_LINE'
+    for t in (1.1, 1.2, 1.3, 1.4):
+        assert timed.observe('yellow', t) is None
+    # Brief early glimpse does not count.
+    timed.observe('line', 1.5, line_confirmed=False)
+    assert timed.count == 0
+    for t in (2, 2.2, 2.4):
+        assert timed.observe('yellow', t) is None
+    assert timed.observe('yellow', 2.6) == 'yellow'
+    # Even a long unknown gap cannot split the same patch into two arrivals.
+    for t in (3, 3.5, 4, 4.5):
+        timed.observe('line', t, line_confirmed=False)
+    for t in (5, 5.2, 5.4, 5.6):
+        assert timed.observe('yellow', t) is None
+    assert timed.count == 1
+    # Short actual-line flicker is also insufficient to re-arm.
+    for t in (6, 6.1, 6.2, 6.3):
+        timed.observe('line', t)
+    timed.observe('yellow', 6.4)
+    assert timed.state == 'ON_PATCH'
+    # A stale stop clears partial confirmation; elapsed downtime cannot count.
+    for t in (7, 7.2, 7.4):
+        timed.observe('line', t)
+    timed.reset_pending()
+    timed.observe('line', 10)
+    assert timed.state == 'ON_PATCH'
+    for t in (10.4, 10.8, 11.2):
+        timed.observe('line', t)
+    assert timed.state == 'FOLLOW_LINE'
+    # Separate offices may legitimately have the same colour.
+    for t in (12, 12.2, 12.4):
+        timed.observe('yellow', t)
+    assert timed.observe('yellow', 12.6) == 'yellow'
+    assert timed.count == 2 and timed.state == 'DONE'
     print('All D2 logic assertions passed.')
 
 
