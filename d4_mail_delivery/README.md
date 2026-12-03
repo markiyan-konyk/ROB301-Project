@@ -87,12 +87,12 @@ patch causes an **update only**; each later detected patch causes one +1 predict
 and one update. `logic.py` contains the D1 Table 1 motion probabilities and Table 2
 measurement probabilities. These are course defaults, not measured robot accuracy.
 
-A measurement is taken as soon as D2 confirms the arrival (at least 4 frames over
-0.5 s), from the patch frames seen so far (at most eight): the majority colour if it has
-at least 60 % of them, otherwise `nothing`. (Waiting for eight frames gave `nothing` on
-short patches, after the robot had already left them, and D4 then skipped deliveries:
-lab-observed.) The start patch is measured after eight frames or when the robot leaves it. A short false glimpse
-that never confirms produces no office event. Sensor outages discard partial votes.
+Patch/line switching is exactly D2's: when the robot **sees a colour** for at least
+4 frames over 0.5 s, that is one office and its measurement is the majority colour of
+those frames (taken right away, while the robot is still on the patch); when it **sees
+the tape** again for 1 s, it is ready for the next office. The starting patch is the
+first measurement. A short false glimpse is not an office, and a mixed/unknown colour
+is not the tape. The robot follows the tape the whole time.
 
 Every update prints all office probabilities with text bars and the best office;
 `CONFIDENT` means probability strictly above 0.8. `/belief` contains 11 values in
@@ -144,7 +144,7 @@ To retune the measurement model:
    blue, green, yellow, orange. Each true-colour column must sum to 1. For example,
    the true-blue column's green entry is the fraction of blue observations that
    were labelled green. Do not transpose these meanings.
-4. The filter consumes eight-frame votes, so also compare the driving node's
+4. The filter uses one majority colour per office, so also compare the driving node's
    `measurement=` logs against known patches over repeated passes. Use these
    per-patch frequencies for the final model (including `nothing`); stationary
    monitor frequencies are only an initial estimate. Missed/double offices need
@@ -177,13 +177,11 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `MAX_TURN`, `TURN_SLOWDOWN` | 0.8, 0.6 | Limit turns and slow down in corners |
 | `LINE_MAX_JUMP` | 60 px | `/line_idx` is the brightest image column; near an office it can jump from the tape onto the bright patch (robot spun). Bigger jumps are ignored and the robot keeps its recent turn rate. Same as D2 |
 | `PATCH_LINE_MAX_JUMP` | 20 px | Same while a patch is in view (stops the steering creeping onto the patch on straight tape). Lower to 10 if it still turns entering a colour; raise to 30 if it loses the tape on curves near offices |
-| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | Steady readings to accept a new tape position; smoothing of the held turn |
-| `PATCH_REACQUIRE_WINDOW` | 120 px | With a patch in view, a new steady tape position is accepted only this close to the image centre (the bright spot on a patch is at the edge). Lets it find the tape between close patches and after a delivery turn. Raise to 160 if it still drives straight off the tape there; lower to 80 if it swerves towards patches |
+| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | With no patch in view, steady readings to accept a new tape position; smoothing of the held turn |
 | `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour RGB distance to count as that patch. Orange is far from the floor colour and was never detected at 25. Raise a colour's number if it is missed |
 | `LINE_MAX_DIST` | 25 | RGB distance to the calibrated line colour to confirm a real gap between offices |
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
 | `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps; long settings can miss short patches/gaps |
-| `VOTE_FRAMES`, `VOTE_SHARE` | 8, 0.6 | Colour vote length and minimum agreement |
 | `CONFIDENT_P` | 0.8 | Terminal confidence label |
 | `DELIVER_P` | 0.7 | Minimum probability for delivery |
 | `PATCH_CENTER_DIST` | 0.10 m | Approach distance; adjust if before/after patch center |
@@ -222,7 +220,7 @@ python3 d4_mail_delivery/test_node.py
 python3 d4_mail_delivery/test_delivery.py
 ```
 
-Checks cover copied D2 logic, D1 table math, office wraparound, vote ambiguity,
+Checks cover copied D2 logic, D1 table math, office wraparound, D2 patch/line switching,
 one measurement per office, all starting offices with synthetic clean observations,
 and callback stopping behavior with ROS stubs. Delivery tests also simulate yaw wraparound, all three targets, and completion. Python files are compiled and shell scripts syntax-checked locally.
 ROS stubs do not test ROS transport. SSH/colcon/terminal launching, live plot GUI,

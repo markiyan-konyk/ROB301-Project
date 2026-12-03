@@ -143,16 +143,11 @@ class LineGuard:
       in view only `patch_jump` (smaller): on a patch the brightest column is noise, and accepting
       60 px steps let the steering creep onto the patch (robot turned on straight tape);
     - a bigger jump is ignored (the caller keeps its previous turn rate);
-    - a new position that stays put for `reacquire` readings is accepted (tape found again).
-      With a patch in view only if it is within `patch_window` px of the image centre and
-      steady within `patch_jump`: the bright spot that spun the robot was at the image edge,
-      while the tape after a patch or a delivery turn is roughly ahead. (Never accepting it
-      while a patch was in view made the robot drive straight off the tape between close
-      patches and after delivery turns: lab-observed.)"""
+    - with no patch in view, a new position that stays put for `reacquire` readings is accepted
+      (tape found again); with a patch in view it never is (that is the patch)."""
 
-    def __init__(self, max_jump=60, reacquire=5, center=320, patch_jump=20, patch_window=120):
+    def __init__(self, max_jump=60, reacquire=5, center=320, patch_jump=20):
         self.max_jump, self.reacquire, self.patch_jump = max_jump, reacquire, patch_jump
-        self.center, self.patch_window = center, patch_window
         self.good = center          # last tape position
         self.candidate, self.count = None, 0
 
@@ -161,11 +156,10 @@ class LineGuard:
         if abs(idx - self.good) <= (self.patch_jump if patch_in_view else self.max_jump):
             self.good, self.candidate, self.count = idx, None, 0
             return True
-        if patch_in_view and abs(idx - self.center) > self.patch_window:
+        if patch_in_view:
             self.candidate, self.count = None, 0
             return False
-        steady = self.patch_jump if patch_in_view else self.max_jump
-        if self.candidate is not None and abs(idx - self.candidate) <= steady:
+        if self.candidate is not None and abs(idx - self.candidate) <= self.max_jump:
             self.count += 1
         else:
             self.count = 1
@@ -306,53 +300,3 @@ class BayesFilter:
     def best(self):
         index = max(range(11), key=self.belief.__getitem__)
         return index+2, self.belief[index]
-
-
-class PatchMeasurements:
-    """Use the unchanged D2 Route to gate one Bayes measurement per office.
-
-    Collect up to vote_frames patch frames. The measurement is emitted as soon as D2
-    confirms the arrival (>= DEBOUNCE frames over PATCH_CONFIRM_SECONDS), from the frames
-    seen so far, so the robot is still on the patch when D4 decides to deliver. (Waiting
-    for 8 frames gave 'nothing' after the robot had left short patches: lab-observed, and
-    D4 then skipped the delivery.) The start patch is measured after vote_frames frames,
-    or when the robot leaves it. The initial patch has no prediction.
-    """
-    def __init__(self, route, vote_frames=8, vote_share=.6):
-        if vote_frames < 1 or not 0 < vote_share <= 1:
-            raise ValueError('Invalid vote settings')
-        self.route, self.vote_frames, self.vote_share = route, vote_frames, vote_share
-        self.votes = []
-        self.reported = False
-
-    def reset_pending(self):
-        self.route.reset_pending()
-        self.votes = []  # Never combine votes from opposite sides of a sensor outage.
-
-    def measurement(self):
-        """Majority colour of the votes so far; 'nothing' if none or below vote_share."""
-        if not self.votes:
-            return 'nothing'
-        color = max(self.votes, key=self.votes.count)
-        return color if self.votes.count(color)/len(self.votes) >= self.vote_share else 'nothing'
-
-    def observe(self, color, now, line_confirmed):
-        previous = self.route.state
-        self.route.observe(color, now, line_confirmed)
-        current = self.route.state
-        if previous == 'FOLLOW_LINE' and color == 'line':
-            self.votes = []
-        if color != 'line' and not self.reported and len(self.votes) < self.vote_frames:
-            self.votes.append(color)
-        measurement = None
-        arrived = previous == 'FOLLOW_LINE' and current == 'ON_PATCH'
-        if (current == 'ON_PATCH' and not self.reported
-                and (arrived or len(self.votes) == self.vote_frames)):
-            measurement = self.measurement()
-            self.reported = True
-        if previous == 'ON_PATCH' and current == 'FOLLOW_LINE':
-            if not self.reported:
-                measurement = self.measurement()
-            self.reported = False
-            self.votes = []
-        return measurement

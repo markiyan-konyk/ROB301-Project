@@ -111,7 +111,7 @@ def main():
                 robot.on_measurement('green')
                 assert robot.delivery.phase == 'CENTER'
                 assert robot.bayes.patches == 1
-                for phase in ('CENTER', 'TURN_LEFT', 'PAUSE', 'TURN_BACK', 'EXIT'):
+                for phase in ('CENTER', 'TURN_LEFT', 'PAUSE', 'TURN_BACK'):
                     robot.delivery.phase = phase
                     robot.line_time = robot.rgb_time = now[0]
                     robot.odom_time = now[0]-2
@@ -125,15 +125,21 @@ def main():
                     robot.on_odom(pose_msg)
                     robot.on_rgb(NS(data=logic.DEFAULT_COLORS['orange']))
                 assert robot.bayes.patches == 1  # Camera views during turns are ignored.
-                robot.delivery.phase = 'EXIT'
+                robot.delivery.phase = 'FOLLOW'   # back after the turn: D2 switching again
                 for _ in range(15):
                     now[0] += .1
                     robot.on_line(NS(data=320))
                     robot.on_odom(pose_msg)
                     robot.on_rgb(NS(data=logic.DEFAULT_COLORS['line']))
-                assert robot.delivery.phase == 'FOLLOW'
-                assert robot.bayes.patches == 1
+                    robot.control()
                 assert robot.route.state == 'FOLLOW_LINE'
+                assert robot.pub.messages[-1].twist.linear.x == .05
+                for _ in range(8):
+                    now[0] += .1
+                    robot.on_line(NS(data=320))
+                    robot.on_odom(pose_msg)
+                    robot.on_rgb(NS(data=logic.DEFAULT_COLORS['blue']))
+                assert robot.bayes.patches == 2  # next office measured
     print('Node callback and stop checks passed (ROS stubbed).')
 
 

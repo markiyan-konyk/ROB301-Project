@@ -100,10 +100,8 @@ demo day).
   office it can jump from the tape onto the patch, and steering on that spun the robot off the
   course (lab-observed). `LineGuard` in `logic.py` ignores jumps > `LINE_MAX_JUMP` (60 px) and
   the node keeps its recent turn rate (only 20 px, `PATCH_LINE_MAX_JUMP`, while a patch is in
-  view: 60 px steps let the steering creep onto the patch on straight tape); a new position is accepted after `LINE_REACQUIRE` (5)
-  steady readings, with a patch in view only within `PATCH_REACQUIRE_WINDOW` (120 px) of the
-  centre (never accepting it drove the robot off the tape between close patches and after D4's
-  turns). Keep it in D2-D4.
+  view: 60 px steps let the steering creep onto the patch on straight tape); with no patch in view a new position is accepted after
+  `LINE_REACQUIRE` (5) steady readings. Keep it in D2-D4.
 - Known on our robot: blue and green read almost the same (~8 RGB units apart; every patch is
   60+ from the tape). Patch-vs-line detection is reliable, blue-vs-green is not.
 - **Copy `d2_full_route/src/route_follower/route_follower/logic.py` and `colors.py` (lab-tested)

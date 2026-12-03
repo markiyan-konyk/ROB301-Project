@@ -11,7 +11,7 @@ from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import Float64MultiArray, UInt32
 
 from .logic import (PID, LineGuard, Route, calibration_warnings, classify, confirmed_line, load_colors,
-                    sensors_fresh, valid_rgb, BayesFilter, PatchMeasurements)
+                    sensors_fresh, valid_rgb, BayesFilter)
 
 # ---- Tunable constants (Remote PC) ----
 SPEED = 0.05           # forward speed on straight tape [m/s]
@@ -23,8 +23,7 @@ TURN_SLOWDOWN = 0.6    # in the sharpest turn, speed drops to (1 - 0.6) = 40% of
 LINE_MAX_JUMP = 60     # [px] a /line_idx jump bigger than this is the patch, not the tape:
                        # ignore it and keep the previous turn rate (fixes spinning at offices)
 PATCH_LINE_MAX_JUMP = 20  # [px] same, while a patch is in view (stops creeping onto the patch)
-LINE_REACQUIRE = 5     # accept a new tape position after 5 steady readings ...
-PATCH_REACQUIRE_WINDOW = 120  # ... with a patch in view only within 120 px of the centre
+LINE_REACQUIRE = 5     # with no patch in view, accept a new tape position after 5 steady readings
 HOLD_SMOOTHING = 0.2   # the held turn rate is a running average of the recent good turns
 CENTER = 320
 DEBOUNCE = 4           # consecutive frames needed to switch between patch and line
@@ -36,8 +35,6 @@ LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a
 # ~80 % of the view and was never detected; 40 = ~65 %, like the others. Keep blue/green/yellow
 # at 25: half-visible patches land near yellow and would count as extra offices.
 PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
-VOTE_FRAMES = 8
-VOTE_SHARE = 0.6
 CONFIDENT_P = 0.8
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
 CONTROL_HZ = 20.0
@@ -49,8 +46,10 @@ WARNING_INTERVAL = 2.0
 class Localizer(Node):
     def __init__(self, stop_after=None, node_name="localizer"):
         super().__init__(node_name)
+        # Exactly D2's patch/line switching: sees a colour -> one measurement (majority colour
+        # of its frames) when the arrival is confirmed; sees the tape -> ready for the next one.
         self.route = Route(float('inf'), DEBOUNCE, PATCH_CONFIRM_SECONDS, LINE_CONFIRM_SECONDS)
-        self.observer = PatchMeasurements(self.route, VOTE_FRAMES, VOTE_SHARE)
+        self.route.state = 'FOLLOW_LINE'  # so the starting patch is measured too
         self.bayes = BayesFilter(MAP)
         self.stop_after = stop_after
         self.finished = False
@@ -62,8 +61,7 @@ class Localizer(Node):
             self.get_logger().warning(warning)
         self.line_time = self.rgb_time = None
         self.line_idx = CENTER
-        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP,
-                               PATCH_REACQUIRE_WINDOW)
+        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
         self.line_ok = True        # latest /line_idx is the tape
         self.was_holding = False   # the last control tick ignored /line_idx
         self.patch_in_view = True  # the robot starts on a patch
@@ -95,14 +93,14 @@ class Localizer(Node):
         # Anything but plain tape/floor in the colour view: a patch is (partly) in view
         self.patch_in_view = not confirmed_line(msg.data, self.means, LINE_MAX_DIST)
         if not sensors_fresh(now, self.line_time, self.rgb_time, STALE_SECONDS):
-            self.observer.reset_pending()
+            self.route.reset_pending()
         self.rgb_time = now
         if not sensors_fresh(now, self.line_time, self.rgb_time, STALE_SECONDS):
             return
         if self.finished:
             return
         old_state = self.route.state
-        measurement = self.observer.observe(
+        measurement = self.route.observe(
             classify(msg.data, self.means, PATCH_MAX_DIST), now,
             confirmed_line(msg.data, self.means, LINE_MAX_DIST))
         if old_state != self.route.state:
@@ -147,7 +145,7 @@ class Localizer(Node):
             self.publish_velocity()
             self.pid.reset()
             self.held_turn = 0.0
-            self.observer.reset_pending()
+            self.route.reset_pending()
             if now-self.last_warning >= WARNING_INTERVAL:
                 self.get_logger().warning('STOPPED: waiting for fresh /line_idx AND /mean_img_rgb (<= 1 s).')
                 self.last_warning = now

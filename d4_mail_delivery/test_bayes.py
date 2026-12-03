@@ -1,10 +1,10 @@
-"""ROS-free integration checks: D1 math, patch voting and office sequencing."""
+"""ROS-free integration checks: D1 math and D2's patch/line switching as the nodes use it."""
 from pathlib import Path
 import math
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src/mail_robot'))
-from mail_robot.logic import (BayesFilter, PatchMeasurements, Route, predict, update,
+from mail_robot.logic import (BayesFilter, Route, predict, update,
                            MEASUREMENT_MODEL, normalize)
 
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green',
@@ -41,8 +41,9 @@ def main():
         assert bayes.best()[0] == (start+32) % 11 + 2
         assert math.isclose(sum(bayes.belief), 1)
 
+    # The nodes use D2's Route unchanged, started in FOLLOW_LINE so the start patch is measured.
     route = Route(float('inf'), 4, .5, 1)
-    observer = PatchMeasurements(route)
+    route.state = 'FOLLOW_LINE'
     now = 0.0
     events = []
 
@@ -50,38 +51,37 @@ def main():
         nonlocal now
         for color in colors:
             now += dt
-            measurement = observer.observe(color, now, confirmed)
+            measurement = route.observe(color, now, confirmed)
             if measurement is not None:
                 events.append(measurement)
 
-    feed(['blue']*4 + ['green']*4)
-    assert events == ['nothing']  # 50/50 vote, initial patch update only.
+    feed(['blue']*3 + ['green']*3)
+    assert events == ['blue']        # start patch: sees a colour -> one measurement (tie: first)
+    assert route.state == 'ON_PATCH'
     feed(['yellow']*20)
-    assert events == ['nothing']  # Same patch, no duplicate update.
+    assert events == ['blue']        # same patch: no second measurement
     feed(['line']*20, confirmed=False)
     feed(['yellow']*10)
-    assert events == ['nothing']  # Unknown gap cannot create another measurement.
-    feed(['line']*15)
+    assert events == ['blue']        # unknown/mixed gap is not the tape: still the same office
+    feed(['line']*15)                # sees the tape -> follow it, ready for the next office
+    assert route.state == 'FOLLOW_LINE'
     feed(['yellow']*3)
-    feed(['line'])  # Broken candidate must not contaminate the next eight votes.
+    feed(['line'])                   # a short glimpse is not an office
+    assert events == ['blue']
     feed(['orange']*8)
-    assert events == ['nothing', 'orange']
-    assert route.count == 1
+    assert events == ['blue', 'orange']
     feed(['line']*15)
     feed(['blue']*5 + ['green']*3)
-    assert events[-1] == 'blue'  # Emitted at arrival: 5 blue of 6 frames >= .6.
-    assert route.count == 2
+    assert events[-1] == 'blue'      # majority of the frames seen at arrival
     feed(['line']*15)
-    feed(['green']*6, dt=.11)  # Arrival confirmed with fewer than eight frames:
-    assert events[-1] == 'green'  # measured at arrival, while still ON_PATCH (lab fix).
-    assert route.state == 'ON_PATCH'
+    feed(['green']*6, dt=.11)        # short patch: still measured while on it
+    assert events[-1] == 'green' and route.state == 'ON_PATCH'
     feed(['line']*15)
-    assert events[-1] == 'green'  # no second measurement when leaving
-    assert len(events) == 4
+    assert len(events) == 4 and route.count == 4
     feed(['orange']*3)
-    observer.reset_pending()
+    route.reset_pending()            # sensor outage
     feed(['green']*8)
-    assert events[-1] == 'green'
+    assert events[-1] == 'green' and len(events) == 5
     print('Bayes and patch integration checks passed.')
 
 
