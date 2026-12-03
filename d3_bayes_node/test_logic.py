@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src/bayes_localization'))
-from bayes_localization.logic import (DEFAULT_COLORS, PID, Route, calibration_warnings,
+from bayes_localization.logic import (DEFAULT_COLORS, PID, LineGuard, Route, calibration_warnings,
                                   classify, confirmed_line, load_colors, patch_color,
                                   sensors_fresh, valid_rgb)
 
@@ -115,6 +115,18 @@ def main():
     assert not confirmed_line(mix('orange', .5), lab)
     assert confirmed_line(lab['line'], lab)
     assert classify(lab['yellow'], lab) == 'yellow'
+    # Per-colour limits (orange was never detected with 25: it is far from the floor colour,
+    # so a patch/floor mix only got within 25 when the patch filled ~80 % of the view).
+    gates = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
+    assert classify(mix('orange', .7), lab) == 'line'            # old limit: missed
+    assert classify(mix('orange', .7), lab, gates) == 'orange'   # new: detected
+    assert classify(mix('orange', .5), lab, gates) == 'line'     # half visible: still not
+    assert classify(mix('blue', .5), lab, gates) == 'line'       # the yellow bug stays fixed
+    for patch in ('blue', 'green', 'yellow', 'orange'):
+        for f in [i / 20 for i in range(21)]:    # any patch/floor mix: never another colour
+            ok = {'blue': 'green', 'green': 'blue'}.get(patch)   # known blue/green confusion
+            assert classify(mix(patch, f), lab, gates) in (patch, 'line', ok), (patch, f)
+        assert classify(lab[patch], lab, gates) == patch
     lap = Route(3, debounce=4)
     for _ in range(4):
         lap.observe('line')
@@ -168,6 +180,42 @@ def main():
         timed.observe('yellow', t)
     assert timed.observe('yellow', 12.6) == 'yellow'
     assert timed.count == 2 and timed.state == 'DONE'
+
+    # Line guard: the bug seen on the robot. Turning right on a curve (tape right of centre),
+    # then the patch comes into view and /line_idx jumps far right onto it.
+    guard = LineGuard(max_jump=60, reacquire=5, center=320)
+    for idx in (330, 350, 370, 390, 400, 405):        # following the tape into a right curve
+        assert guard.check(idx, patch_in_view=False)
+    for idx in (630, 620, 635, 600, 625, 630, 615, 620, 640, 630):
+        assert not guard.check(idx, patch_in_view=True)   # jump onto the patch: ignored
+    assert guard.good == 405
+    assert guard.check(420, patch_in_view=True)        # the tape itself is still followed
+    for idx in (600, 30, 610, 600, 605, 600, 600):      # patch spot steady: never accepted
+        assert not guard.check(idx, patch_in_view=True)
+    # Patch out of view, tape found again elsewhere: accepted after 5 steady readings.
+    for idx in (200, 205, 198, 202):
+        assert not guard.check(idx, patch_in_view=False)
+    assert guard.check(201, patch_in_view=False) and guard.good == 201
+    # Scattered readings (no tape anywhere) are never accepted.
+    for idx in (50, 400, 120, 560, 30, 610, 90, 500):
+        assert not guard.check(idx, patch_in_view=False)
+    # Lab: on straight tape it turned right on entering a patch. With the patch filling the
+    # view the brightest column is noise; 60 px steps let it creep right step by step.
+    creep = [350, 300, 340, 390, 440, 490, 540, 590, 630]   # each step <= 60 px
+    loose = LineGuard(max_jump=60, patch_jump=60)            # the old behaviour
+    assert loose.check(320, False) and all(loose.check(i, True) for i in creep)
+    assert loose.good == 630                                  # crept all the way right
+    strict = LineGuard()                                     # patch_jump = 20
+    for idx in (320, 322, 318, 321):
+        assert strict.check(idx, patch_in_view=False)
+    for idx in creep:
+        strict.check(idx, patch_in_view=True)
+    assert abs(strict.good - 321) <= 20, strict.good          # stays on the tape position
+    for idx in (330, 340, 350, 360, 370):                      # the tape moving (curve): followed
+        assert strict.check(idx, patch_in_view=True)
+    # Starting on a patch: nothing far from the centre is followed, so it drives straight.
+    start = LineGuard()
+    assert not start.check(620, patch_in_view=True) and start.good == 320
     print('All copied D2 logic assertions passed.')
 
 

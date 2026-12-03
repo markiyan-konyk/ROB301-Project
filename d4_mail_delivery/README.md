@@ -172,8 +172,11 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `MAP` | 11 course colours | Office colours in driving order |
 | `SPEED`, `KP`, `KI`, `KD` | 0.05, 0.003, 0, 0 | D2 line following |
 | `MAX_TURN`, `TURN_SLOWDOWN` | 0.8, 0.6 | Limit turns and slow down in corners |
-| `STEER_ON_PATCH` | True | Continue steering while a patch is visible ahead |
-| `PATCH_MAX_DIST`, `LINE_MAX_DIST` | 25, 25 | Raw RGB acceptance distances |
+| `LINE_MAX_JUMP` | 60 px | `/line_idx` is the brightest image column; near an office it can jump from the tape onto the bright patch (robot spun). Bigger jumps are ignored and the robot keeps its recent turn rate. Same as D2 |
+| `PATCH_LINE_MAX_JUMP` | 20 px | Same while a patch is in view (stops the steering creeping onto the patch on straight tape). Lower to 10 if it still turns entering a colour; raise to 30 if it loses the tape on curves near offices |
+| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | Readings to accept a new tape position (no patch in view); smoothing of the held turn |
+| `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour RGB distance to count as that patch. Orange is far from the floor colour and was never detected at 25. Raise a colour's number if it is missed |
+| `LINE_MAX_DIST` | 25 | RGB distance to the calibrated line colour to confirm a real gap between offices |
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
 | `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps; long settings can miss short patches/gaps |
 | `VOTE_FRAMES`, `VOTE_SHARE` | 8, 0.6 | Colour vote length and minimum agreement |
