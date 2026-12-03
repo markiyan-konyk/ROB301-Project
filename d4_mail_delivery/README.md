@@ -88,6 +88,7 @@ D4 needs bringup for real: `/odom` is used for the 10 cm and the 90° turns.
 | `ANGULAR_SPEED` | 0.4 rad/s | Slower if the turns overshoot, faster if too slow |
 | `YAW_TOL`, `PAUSE_SECONDS` | 0.03 rad, 2 s | Turn accuracy, pause at the office |
 | `SPEED`, `KP`, `MAX_TURN`, ... | D2 values | Driving, identical to D2 |
+| `LINE_MAX_JUMP`, `LINE_REACQUIRE` | 60 px, 5 | Ignore `/line_idx` jumps onto patches, as in D2 |
 
 ## Troubleshooting
 
@@ -102,6 +103,7 @@ D4 needs bringup for real: `/odom` is used for the 10 cm and the 90° turns.
 - `mail_robot: error: give exactly 3 target offices`: retype them, e.g. `3 7 10`.
 - Topics missing on the PC: rerun setup (network step 3), then open new terminals.
 - Robot turns away from the line: flip the sign of `KP`.
+- Robot spins / leaves the tape when it reaches an office: `/line_idx` jumped onto the bright patch. The log shows `Ignored N /line_idx jumps`. Lower `LINE_MAX_JUMP` (e.g. 40) if it still swerves at patches; raise it (e.g. 90) if it now loses the tape in sharp corners.
 - Turns right instead of left, or not 90°: check `ros2 topic echo /odom` yaw increases when
   turning left; lower `ANGULAR_SPEED` if it overshoots.
 - Never delivers: it is not confident yet (see the printed p); check `MAP`, calibration and the

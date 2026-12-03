@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src/bayes_localization'))
-from bayes_localization.logic import (DEFAULT_COLORS, PID, Route, calibration_warnings,
+from bayes_localization.logic import (DEFAULT_COLORS, PID, LineGuard, Route, calibration_warnings,
                                   classify, confirmed_line, load_colors, patch_color,
                                   sensors_fresh, valid_rgb)
 from bayes_localization.logic import (BayesLocalizer, PatchVotes, belief_text, best_office,
@@ -245,6 +245,27 @@ def main():
         timed.observe('yellow', t)
     assert timed.observe('yellow', 12.6) == 'yellow'
     assert timed.count == 2 and timed.state == 'DONE'
+    # Line guard: the bug seen on the robot. Turning right on a curve (tape right of centre),
+    # then the patch comes into view and /line_idx jumps far right onto it.
+    guard = LineGuard(max_jump=60, reacquire=5, center=320)
+    for idx in (330, 350, 370, 390, 400, 405):        # following the tape into a right curve
+        assert guard.check(idx, patch_in_view=False)
+    for idx in (630, 620, 635, 600, 625, 630, 615, 620, 640, 630):
+        assert not guard.check(idx, patch_in_view=True)   # jump onto the patch: ignored
+    assert guard.good == 405
+    assert guard.check(420, patch_in_view=True)        # the tape itself is still followed
+    for idx in (600, 30, 610, 600, 605, 600, 600):      # patch spot steady: never accepted
+        assert not guard.check(idx, patch_in_view=True)
+    # Patch out of view, tape found again elsewhere: accepted after 5 steady readings.
+    for idx in (200, 205, 198, 202):
+        assert not guard.check(idx, patch_in_view=False)
+    assert guard.check(201, patch_in_view=False) and guard.good == 201
+    # Scattered readings (no tape anywhere) are never accepted.
+    for idx in (50, 400, 120, 560, 30, 610, 90, 500):
+        assert not guard.check(idx, patch_in_view=False)
+    # Starting on a patch: nothing far from the centre is followed, so it drives straight.
+    start = LineGuard()
+    assert not start.check(620, patch_in_view=True) and start.good == 320
     print('All D2 driving/colour assertions passed.')
 
 

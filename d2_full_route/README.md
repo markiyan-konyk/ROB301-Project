@@ -140,7 +140,9 @@ the symlink install, Python edits need no rebuild.
 | `KP`, `KI`, `KD` | 0.003, 0, 0 | PID gains for `CENTER - line_idx`. Raise `KP` if it still leaves the tape in corners, lower it if it wobbles on straights |
 | `MAX_TURN` | 0.8 rad/s | Absolute turn-rate limit |
 | `TURN_SLOWDOWN` | 0.6 | In the sharpest turn the speed drops to 40% of `SPEED` |
-| `STEER_ON_PATCH` | True | Keep following the tape while a patch is in view (the colour reading looks far ahead). Set False only if the robot wanders while crossing patches |
+| `LINE_MAX_JUMP` | 60 px | `/line_idx` is only the brightest image column, and a colour patch is brighter than the floor, so near an office it can jump from the tape onto the patch (that made the robot spin). A jump bigger than this is ignored and the robot keeps the turn rate it had. Lower it if it still swerves at patches, raise it if it loses the tape in sharp corners |
+| `LINE_REACQUIRE` | 5 | With no patch in view, a new tape position is accepted after 5 steady readings (tape found again) |
+| `HOLD_SMOOTHING` | 0.2 | The held turn rate is a running average of the recent good turns |
 | `CENTER` | 320 | Center of the 640-pixel camera image |
 | `DEBOUNCE` | 4 frames | Consecutive patch-vs-line readings required to switch state |
 | `PATCH_CONFIRM_SECONDS` | 0.5 s | Minimum continuous patch-reading duration before counting; also requires four frames |
@@ -217,6 +219,7 @@ PID history reset during a stale-data stop.
   machines point `ROS_STATIC_PEERS` at each other and share `ROS_DOMAIN_ID`, and open
   new terminals. Look at the Pi tabs for bringup/camera failures.
 - Robot turns away from the tape: flip the sign of `KP`.
+- Robot spins / leaves the tape when it reaches an office: `/line_idx` jumped onto the bright patch. The log shows `Ignored N /line_idx jumps`. Lower `LINE_MAX_JUMP` (e.g. 40) if it still swerves at patches; raise it (e.g. 90) if it now loses the tape in sharp corners.
 - Wobbling: lower `KP` and/or `SPEED` before adding integral/derivative gains.
 - Missed patches: recalibrate with the command above or inspect
   [PC] `ros2 run route_follower color_monitor`. Missing or invalid calibration gives

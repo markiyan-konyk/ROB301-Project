@@ -10,8 +10,8 @@ from rclpy.utilities import remove_ros_args
 from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import (PID, Route, calibration_warnings, classify, confirmed_line, load_colors,
-                    sensors_fresh, valid_rgb)
+from .logic import (PID, LineGuard, Route, calibration_warnings, classify, confirmed_line,
+                    load_colors, sensors_fresh, valid_rgb)
 
 # ---- Tunable constants (Remote PC) ----
 SPEED = 0.05           # forward speed on straight tape [m/s]
@@ -20,8 +20,10 @@ KI = 0.0
 KD = 0.0
 MAX_TURN = 0.8         # [rad/s]; was 0.5
 TURN_SLOWDOWN = 0.6    # in the sharpest turn, speed drops to (1 - 0.6) = 40% of SPEED
-STEER_ON_PATCH = True  # keep following the tape while a patch is in view (the colour reading
-                       # looks far ahead, so "on patch" starts well before the robot is on it)
+LINE_MAX_JUMP = 60     # [px] a /line_idx jump bigger than this is the patch, not the tape:
+                       # ignore it and keep the previous turn rate (fixes spinning at offices)
+LINE_REACQUIRE = 5     # with no patch in view, accept a new tape position after 5 steady readings
+HOLD_SMOOTHING = 0.2   # the held turn rate is a running average of the recent good turns
 CENTER = 320
 DEBOUNCE = 4           # consecutive frames needed to switch between patch and line
 PATCH_CONFIRM_SECONDS = 0.5  # sustained patch readings before counting an arrival
@@ -48,6 +50,11 @@ class RouteFollower(Node):
             self.get_logger().warning(warning)
         self.line_time = self.rgb_time = None
         self.line_idx = CENTER
+        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER)
+        self.line_ok = True        # latest /line_idx is the tape
+        self.patch_in_view = True  # the robot starts on a patch
+        self.held_turn = 0.0       # turn rate kept while /line_idx is not trusted
+        self.ignored = 0           # ignored /line_idx readings since the last log line
         self.last_tick = time.monotonic()
         self.last_warning = float('-inf')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
@@ -58,13 +65,19 @@ class RouteFollower(Node):
 
     def on_line(self, msg):
         if 0 <= msg.data <= 639:
-            self.line_idx = msg.data
             self.line_time = time.monotonic()
+            self.line_ok = self.guard.check(msg.data, self.patch_in_view)
+            if self.line_ok:
+                self.line_idx = msg.data
+            else:
+                self.ignored += 1
 
     def on_rgb(self, msg):
         if not valid_rgb(msg.data):
             return
         now = time.monotonic()
+        # Anything but plain tape/floor in the colour view: a patch is (partly) in view
+        self.patch_in_view = not confirmed_line(msg.data, self.means, LINE_MAX_DIST)
         if not sensors_fresh(now, self.line_time, self.rgb_time, STALE_SECONDS):
             self.route.reset_pending()
         self.rgb_time = now
@@ -99,13 +112,22 @@ class RouteFollower(Node):
         if not sensors_fresh(now, self.line_time, self.rgb_time, STALE_SECONDS):
             self.publish_velocity()
             self.pid.reset()
+            self.held_turn = 0.0
             self.route.reset_pending()
             if now-self.last_warning >= WARNING_INTERVAL:
                 self.get_logger().warning('STOPPED: waiting for fresh /line_idx AND /mean_img_rgb (<= 1 s).')
                 self.last_warning = now
             return
-        steer = self.route.state == 'FOLLOW_LINE' or STEER_ON_PATCH
-        turn = self.pid.update(CENTER-self.line_idx, dt) if steer else 0.0
+        if self.line_ok:
+            turn = self.pid.update(CENTER-self.line_idx, dt)
+            self.held_turn += HOLD_SMOOTHING * (turn - self.held_turn)
+        else:
+            turn = self.held_turn      # /line_idx jumped onto a patch: keep turning as before
+        if self.ignored and now-self.last_warning >= WARNING_INTERVAL:
+            self.get_logger().info(f'Ignored {self.ignored} /line_idx jumps (patch, not tape), '
+                                   f'holding turn {self.held_turn:+.2f} rad/s')
+            self.ignored = 0
+            self.last_warning = now
         # Slow down in turns so the robot can make the corners without losing the tape
         speed = SPEED * (1.0 - TURN_SLOWDOWN * abs(turn) / MAX_TURN)
         self.publish_velocity(speed, turn)

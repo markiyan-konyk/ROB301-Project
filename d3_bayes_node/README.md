@@ -110,6 +110,7 @@ filter copes if Table 2 says how often. To measure it, with bringup + camera run
 | `CONFIDENT_P` | 0.8 | When `CONFIDENT` is printed |
 | `SPEED`, `KP`, `MAX_TURN`, ... | D2 values | Driving: identical to D2, tune there first (see D2 README) |
 | `PATCH_MAX_DIST`, `LINE_MAX_DIST` | 25, 25 | Colour gates, as in D2 |
+| `LINE_MAX_JUMP`, `LINE_REACQUIRE` | 60 px, 5 | Ignore `/line_idx` jumps onto patches, as in D2 |
 
 Python edits need no rebuild (symlink install): just restart the node.
 
@@ -124,6 +125,7 @@ Python edits need no rebuild (symlink install): just restart the node.
      robot still does not move, restart the PI 1 bringup tab.
 - Topics missing on the PC: rerun setup (network step 3), then open new terminals.
 - Robot turns away from the line: flip the sign of `KP`.
+- Robot spins / leaves the tape when it reaches an office: `/line_idx` jumped onto the bright patch. The log shows `Ignored N /line_idx jumps`. Lower `LINE_MAX_JUMP` (e.g. 40) if it still swerves at patches; raise it (e.g. 90) if it now loses the tape in sharp corners.
 - Offices missed or extra offices counted: recalibrate
   (`bash d3_bayes_node/setup.sh <PI_IP> --launch --calibrate`) or check `color_monitor`.
   One missed office is tolerated by the motion model, but many will mislead the filter.

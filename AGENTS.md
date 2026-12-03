@@ -92,9 +92,14 @@ demo day).
   and log a loud warning.
 - Debounce: switch between "on patch" and "on line" only after 4 consecutive frames agree. The
   colour of a patch = majority of its patch frames (not the first frame).
-- Keep following the tape while a patch is in view (`STEER_ON_PATCH = True`): `/mean_img_rgb`
-  averages the far part of the image, so a patch is "seen" well before the robot is on it, and
-  driving straight from that moment ran the robot off the tape near offices on curves.
+- Keep following the tape while a patch is in view: `/mean_img_rgb` averages the far part of
+  the image, so a patch is "seen" well before the robot is on it, and driving straight from that
+  moment ran the robot off the tape near offices on curves.
+- But `/line_idx` is only the brightest column, and a patch is brighter than the floor: near an
+  office it can jump from the tape onto the patch, and steering on that spun the robot off the
+  course (lab-observed). `LineGuard` in `logic.py` ignores jumps > `LINE_MAX_JUMP` (60 px) and
+  the node keeps its recent turn rate; with no patch in view a new position is accepted after
+  `LINE_REACQUIRE` (5) steady readings. Keep it in D2-D4.
 - Known on our robot: blue and green read almost the same (~8 RGB units apart; every patch is
   60+ from the tape). Patch-vs-line detection is reliable, blue-vs-green is not.
 - **Copy `d2_full_route/src/route_follower/route_follower/logic.py` and `colors.py` (lab-tested)
