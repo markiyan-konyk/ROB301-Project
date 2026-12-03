@@ -1,0 +1,304 @@
+"""ROS-free color classification, PID, and route state machine."""
+import json
+import math
+from pathlib import Path
+
+CLASSES = ('blue', 'green', 'yellow', 'orange', 'line')
+DEFAULT_COLORS = {
+    'blue': [40, 60, 180], 'green': [50, 160, 60],
+    'yellow': [210, 200, 50], 'orange': [220, 110, 30],
+    'line': [160, 160, 160],
+}
+COLOR_FILE = Path.home() / 'rob301_colors.json'
+# A reading counts as a patch only if it is this close (RGB distance) to that patch's calibrated
+# mean. While a patch is only partly in view the camera mean is a patch/floor mix, and on our
+# robot those mixes land nearest to yellow: without this limit they count as extra offices.
+PATCH_MAX_DIST = 25.0
+
+
+def valid_rgb(rgb):
+    return len(rgb) == 3 and all(math.isfinite(x) and 0 <= x <= 255 for x in rgb)
+
+
+def load_colors(path=COLOR_FILE):
+    """Return means and a warning (None on success)."""
+    try:
+        means = json.loads(Path(path).read_text())
+        if not all(valid_rgb(means[c]) for c in CLASSES):
+            raise ValueError('expected three finite RGB values in [0, 255] per class')
+        return {c: means[c] for c in CLASSES}, None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return DEFAULT_COLORS.copy(), f'WARNING: USING UNCALIBRATED DEFAULT COLORS: {exc}. Run calibrate_colors!'
+
+
+def nearest(rgb, means):
+    """Return (class, RGB distance) of the closest calibrated mean."""
+    if not valid_rgb(rgb):
+        raise ValueError('invalid RGB sample')
+    name = min(CLASSES, key=lambda c: math.dist(rgb, means[c]))
+    return name, math.dist(rgb, means[name])
+
+
+def color_features(rgb):
+    """Brightness-normalized (red share, blue-minus-green, red-minus-green)."""
+    if not valid_rgb(rgb):
+        raise ValueError('invalid RGB sample')
+    total = sum(rgb)
+    if total == 0:
+        return (0.0, 0.0, 0.0)
+    r, g, b = (channel / total for channel in rgb)
+    return r, b-g, r-g
+
+
+def patch_color(rgb, means):
+    """Explicit calibrated if/else rules; no nearest-colour selection here."""
+    features = {c: color_features(means[c]) for c in CLASSES[:-1]}
+    red, blue_green, red_green = color_features(rgb)
+    # Put the boundary between the warm and cool reference ranges.
+    cool_max = max(features[c][0] for c in ('blue', 'green'))
+    warm_min = min(features[c][0] for c in ('yellow', 'orange'))
+    if cool_max >= warm_min or sum(rgb) == 0:
+        return 'line'  # Calibration cannot support this decision tree.
+    if red > (cool_max + warm_min) / 2:
+        yellow, orange = features['yellow'][2], features['orange'][2]
+        if yellow == orange:
+            return 'line'
+        if (red_green - (yellow + orange) / 2) * (orange - yellow) > 0:
+            return 'orange'
+        return 'yellow'
+    blue, green = features['blue'][1], features['green'][1]
+    if blue == green:
+        return 'line'
+    if (blue_green - (blue + green) / 2) * (blue - green) > 0:
+        return 'blue'
+    return 'green'
+
+
+def calibration_warnings(means):
+    """Flag unusable rules and close colour references before a driving trial."""
+    warnings = []
+    for color in CLASSES[:-1]:
+        if patch_color(means[color], means) != color:
+            warnings.append(f'{color} reference fails the colour rules; recalibrate placement/lighting.')
+    for first, second, feature in [('blue', 'green', 1), ('yellow', 'orange', 2)]:
+        gap = abs(color_features(means[first])[feature] - color_features(means[second])[feature])
+        if gap < 0.02:
+            warnings.append(f'{first}/{second} comparison differs by only {gap:.4f}; '
+                            'small camera changes may swap these colours.')
+    return warnings
+
+
+def classify(rgb, means, max_dist=PATCH_MAX_DIST):
+    """Keep the lab-tested patch gate, then identify hue using channel comparisons."""
+    nearest_name, dist = nearest(rgb, means)
+    if nearest_name == 'line' or dist > max_dist:
+        return 'line'
+    name = patch_color(rgb, means)
+    # A rule must not assign a colour far from its own calibrated reference.
+    if name == 'line' or math.dist(rgb, means[name]) > max_dist:
+        return 'line'
+    return name
+
+
+def confirmed_line(rgb, means, max_dist=PATCH_MAX_DIST):
+    """Unknown/mixed colours are not evidence that we have left an office."""
+    name, dist = nearest(rgb, means)
+    return name == 'line' and dist <= max_dist
+
+
+class PID:
+    def __init__(self, kp, ki, kd, limit):
+        self.kp, self.ki, self.kd, self.limit = kp, ki, kd, limit
+        self.reset()
+
+    def reset(self):
+        self.integral = 0.0
+        self.previous = None
+
+    def update(self, error, dt):
+        if dt <= 0:
+            raise ValueError('dt must be positive')
+        derivative = 0 if self.previous is None else (error-self.previous)/dt
+        candidate = self.integral + error*dt
+        raw = self.kp*error + self.ki*candidate + self.kd*derivative
+        # Integrate only if not saturating further in the same direction.
+        if abs(raw) <= self.limit or raw*self.ki*error < 0:
+            self.integral = candidate
+        self.previous = error
+        return max(-self.limit, min(self.limit, raw))
+
+
+class Route:
+    def __init__(self, offices=11, debounce=3, patch_seconds=0.0, line_seconds=0.0):
+        if offices < 1 or debounce < 1:
+            raise ValueError('offices and debounce must be positive')
+        self.target, self.debounce = offices, debounce
+        if not all(math.isfinite(t) and t >= 0 for t in (patch_seconds, line_seconds)):
+            raise ValueError('confirmation durations must be finite and nonnegative')
+        self.patch_seconds, self.line_seconds = patch_seconds, line_seconds
+        self.state = 'ON_PATCH'
+        self.count = 0
+        self.reset_pending()
+
+    def reset_pending(self):
+        self.pending = None
+        self.frames = 0
+        self.votes = []
+        self.pending_since = None
+
+    def observe(self, color, now=None, line_confirmed=True):
+        """Confirm arrivals and real line gaps; unknown readings break confirmation."""
+        if color not in CLASSES:
+            raise ValueError('unknown color')
+        if self.state == 'DONE':
+            return None
+        if now is None:
+            if self.patch_seconds or self.line_seconds:
+                raise ValueError('timed confirmation requires a timestamp')
+            now = 0.0
+        if color == 'line' and not line_confirmed:
+            self.reset_pending()
+            return None
+        kind = 'line' if color == 'line' else 'patch'
+        if kind == self.pending:
+            self.frames += 1
+        else:
+            self.pending, self.frames, self.votes = kind, 1, []
+            self.pending_since = now
+        if kind == 'patch' and self.state == 'FOLLOW_LINE':
+            self.votes.append(color)
+        duration = self.line_seconds if kind == 'line' else self.patch_seconds
+        if self.frames < self.debounce or now-self.pending_since < duration:
+            return None
+        if self.state == 'ON_PATCH' and kind == 'line':
+            self.state = 'FOLLOW_LINE'
+        elif self.state == 'FOLLOW_LINE' and kind == 'patch':
+            self.count += 1
+            self.state = 'DONE' if self.count >= self.target else 'ON_PATCH'
+            return max(self.votes, key=self.votes.count)
+        return None
+
+
+def sensors_fresh(now, line_time, rgb_time, timeout):
+    return all(t is not None and 0 <= now-t <= timeout for t in (line_time, rgb_time))
+
+
+"""ROS-free discrete Bayes-filter math; uses only the Python standard library."""
+
+from math import isfinite
+
+
+def normalize(values):
+    """Return a fresh probability list from nonnegative finite weights."""
+    weights = list(values)
+    if not weights or any(not isfinite(v) or v < 0 for v in weights):
+        raise ValueError("Belief must contain finite, nonnegative weights.")
+    total = sum(weights)
+    if not isfinite(total) or total <= 0:
+        raise ValueError("Belief must have positive finite total weight.")
+    return [v / total for v in weights]
+
+
+def predict_cyclic(p, probabilities):
+    """Distribute each state's belief to offsets -1, 0, +1, cyclically."""
+    p = normalize(p)
+    result = [0.0] * len(p)
+    for source, mass in enumerate(p):
+        for offset, probability in zip((-1, 0, 1), probabilities):
+            result[(source + offset) % len(p)] += mass * probability
+    return normalize(result)
+
+
+def update_likelihood(p, likelihood):
+    """Multiply prior by measurement likelihood and normalize."""
+    p = normalize(p)
+    if len(p) != len(likelihood):
+        raise ValueError("Belief and likelihood must have the same length.")
+    return normalize([mass * chance for mass, chance in zip(p, likelihood)])
+
+# ---- Course Table 1 and Table 2 (measurement rows, true-colour columns) ----
+COLORS = ('blue', 'green', 'yellow', 'orange')
+MOTION_MODEL = {-1: (0.85, 0.10, 0.05), 0: (0.05, 0.90, 0.05), 1: (0.05, 0.10, 0.85)}
+MEASUREMENT_MODEL = {
+    'blue': (0.60, 0.20, 0.05, 0.05),
+    'green': (0.20, 0.60, 0.05, 0.05),
+    'yellow': (0.05, 0.05, 0.65, 0.20),
+    'orange': (0.05, 0.05, 0.15, 0.60),
+    'nothing': (0.10, 0.10, 0.10, 0.10),
+}
+
+
+def predict(p, u):
+    if u not in MOTION_MODEL:
+        raise ValueError('Command must be -1, 0, or +1.')
+    return predict_cyclic(p, MOTION_MODEL[u])
+
+
+def update(p, z, office_map, model=MEASUREMENT_MODEL):
+    if len(p) != len(office_map):
+        raise ValueError('Belief must have one entry per office.')
+    return update_likelihood(p, [model[z][COLORS.index(c)] for c in office_map])
+
+
+class BayesFilter:
+    def __init__(self, office_map):
+        if len(office_map) != 11 or any(c not in COLORS for c in office_map):
+            raise ValueError('MAP must contain 11 office colours, offices 2..12.')
+        self.office_map = list(office_map)
+        self.belief = [1/11]*11
+        self.patches = 0
+
+    def observe(self, measurement):
+        if self.patches:
+            self.belief = predict(self.belief, 1)
+        self.belief = update(self.belief, measurement, self.office_map)
+        self.patches += 1
+        return self.belief
+
+    def best(self):
+        index = max(range(11), key=self.belief.__getitem__)
+        return index+2, self.belief[index]
+
+
+class PatchMeasurements:
+    """Use the unchanged D2 Route to gate one Bayes measurement per office.
+
+    Collect the first vote_frames patch frames; wait for D2 arrival confirmation
+    before emitting. A short patch that ends before enough frames gives 'nothing'.
+    The initial patch has no prediction; later measurements correspond to arrivals.
+    """
+    def __init__(self, route, vote_frames=8, vote_share=.6):
+        if vote_frames < 1 or not 0 < vote_share <= 1:
+            raise ValueError('Invalid vote settings')
+        self.route, self.vote_frames, self.vote_share = route, vote_frames, vote_share
+        self.votes = []
+        self.reported = False
+
+    def reset_pending(self):
+        self.route.reset_pending()
+        self.votes = []  # Never combine votes from opposite sides of a sensor outage.
+
+    def measurement(self):
+        if len(self.votes) < self.vote_frames:
+            return 'nothing'
+        color = max(self.votes, key=self.votes.count)
+        return color if self.votes.count(color)/self.vote_frames >= self.vote_share else 'nothing'
+
+    def observe(self, color, now, line_confirmed):
+        previous = self.route.state
+        self.route.observe(color, now, line_confirmed)
+        current = self.route.state
+        if previous == 'FOLLOW_LINE' and color == 'line':
+            self.votes = []
+        if color != 'line' and not self.reported and len(self.votes) < self.vote_frames:
+            self.votes.append(color)
+        measurement = None
+        if current == 'ON_PATCH' and not self.reported and len(self.votes) == self.vote_frames:
+            measurement = self.measurement()
+            self.reported = True
+        if previous == 'ON_PATCH' and current == 'FOLLOW_LINE':
+            if not self.reported:
+                measurement = self.measurement()
+            self.reported = False
+            self.votes = []
+        return measurement
