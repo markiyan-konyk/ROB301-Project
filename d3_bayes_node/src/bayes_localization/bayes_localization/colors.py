@@ -8,6 +8,8 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Float64MultiArray
 
+from .localizer import PATCH_MAX_DIST   # same patch limits as the demo node
+
 from .logic import (CLASSES, COLOR_FILE, calibration_warnings, classify,
                     color_features, confirmed_line, load_colors, nearest, valid_rgb)
 
@@ -43,7 +45,7 @@ class ColorReader(Node):
                 else:
                     name, dist = nearest(self.latest, means)
                     red, bg, rg = color_features(self.latest)
-                    label = classify(self.latest, means)
+                    label = classify(self.latest, means, PATCH_MAX_DIST)
                     if label == 'line' and not confirmed_line(self.latest, means):
                         label = 'unknown (does not confirm a line gap)'
                     print(f'RGB {[round(x, 1) for x in self.latest]} -> {label}'

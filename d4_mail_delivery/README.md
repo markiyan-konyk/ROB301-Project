@@ -89,6 +89,7 @@ D4 needs bringup for real: `/odom` is used for the 10 cm and the 90° turns.
 | `YAW_TOL`, `PAUSE_SECONDS` | 0.03 rad, 2 s | Turn accuracy, pause at the office |
 | `SPEED`, `KP`, `MAX_TURN`, ... | D2 values | Driving, identical to D2 |
 | `LINE_MAX_JUMP`, `LINE_REACQUIRE` | 60 px, 5 | Ignore `/line_idx` jumps onto patches, as in D2 |
+| `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour patch limit, as in D2 (raise a colour's number if it is missed) |
 
 ## Troubleshooting
 

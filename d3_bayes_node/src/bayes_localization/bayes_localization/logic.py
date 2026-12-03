@@ -88,14 +88,19 @@ def calibration_warnings(means):
     return warnings
 
 
+def patch_gate(max_dist, name):
+    """max_dist is one number for every patch colour, or a dict {colour: distance}."""
+    return max_dist[name] if isinstance(max_dist, dict) else max_dist
+
+
 def classify(rgb, means, max_dist=PATCH_MAX_DIST):
     """Keep the lab-tested patch gate, then identify hue using channel comparisons."""
     nearest_name, dist = nearest(rgb, means)
-    if nearest_name == 'line' or dist > max_dist:
+    if nearest_name == 'line' or dist > patch_gate(max_dist, nearest_name):
         return 'line'
     name = patch_color(rgb, means)
     # A rule must not assign a colour far from its own calibrated reference.
-    if name == 'line' or math.dist(rgb, means[name]) > max_dist:
+    if name == 'line' or math.dist(rgb, means[name]) > patch_gate(max_dist, name):
         return 'line'
     return name
 

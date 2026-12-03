@@ -86,7 +86,8 @@ demo day).
   (`{"blue": [r, g, b], ..., "line": [r, g, b]}`). Then print the live classification for ~10 s
   so the user can check it.
 - Classifier: nearest calibrated mean RGB (Euclidean), **but a patch only if within
-  `PATCH_MAX_DIST` (25) of that patch's mean, otherwise `line`**. Lab-tested: while a patch is
+  `PATCH_MAX_DIST` of that patch's mean, otherwise `line`** (per colour: 25, orange 40;
+  orange is far from the floor colour and was never detected at 25). Lab-tested: while a patch is
   half in view the camera mean is a patch/floor mix that lands nearest to yellow, and plain
   nearest-mean counted those as extra offices. If the file is missing, use hard-coded defaults
   and log a loud warning.

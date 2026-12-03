@@ -29,7 +29,11 @@ DEBOUNCE = 4           # consecutive frames needed to switch between patch and l
 PATCH_CONFIRM_SECONDS = 0.5  # sustained patch readings before counting an arrival
 LINE_CONFIRM_SECONDS = 1.0   # sustained real tape/floor before allowing another arrival
 LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a line gap
-PATCH_MAX_DIST = 25.0  # RGB distance to a calibrated patch colour to count as that patch
+# RGB distance to a patch's calibrated colour to count as that patch. While driving, the camera
+# sees the patch mixed with the floor. Orange is far from the floor colour, so with 25 it needed
+# ~80 % of the view and was never detected; 40 = ~65 %, like the others. Keep blue/green/yellow
+# at 25: half-visible patches land near yellow and would count as extra offices.
+PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 NUM_OFFICES = 11
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
 CONTROL_HZ = 20.0

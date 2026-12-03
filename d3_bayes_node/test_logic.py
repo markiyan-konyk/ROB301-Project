@@ -192,6 +192,18 @@ def main():
     assert not confirmed_line(mix('orange', .5), lab)
     assert confirmed_line(lab['line'], lab)
     assert classify(lab['yellow'], lab) == 'yellow'
+    # Per-colour limits (orange was never detected with 25: it is far from the floor colour,
+    # so a patch/floor mix only got within 25 when the patch filled ~80 % of the view).
+    gates = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
+    assert classify(mix('orange', .7), lab) == 'line'            # old limit: missed
+    assert classify(mix('orange', .7), lab, gates) == 'orange'   # new: detected
+    assert classify(mix('orange', .5), lab, gates) == 'line'     # half visible: still not
+    assert classify(mix('blue', .5), lab, gates) == 'line'       # the yellow bug stays fixed
+    for patch in ('blue', 'green', 'yellow', 'orange'):
+        for f in [i / 20 for i in range(21)]:    # any patch/floor mix: never another colour
+            ok = {'blue': 'green', 'green': 'blue'}.get(patch)   # known blue/green confusion
+            assert classify(mix(patch, f), lab, gates) in (patch, 'line', ok), (patch, f)
+        assert classify(lab[patch], lab, gates) == patch
     lap = Route(3, debounce=4)
     for _ in range(4):
         lap.observe('line')

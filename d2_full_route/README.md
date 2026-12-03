@@ -148,7 +148,7 @@ the symlink install, Python edits need no rebuild.
 | `PATCH_CONFIRM_SECONDS` | 0.5 s | Minimum continuous patch-reading duration before counting; also requires four frames |
 | `LINE_CONFIRM_SECONDS` | 1.0 s | Minimum continuous confirmed tape/floor duration before allowing the next arrival; also requires four frames |
 | `LINE_MAX_DIST` | 25 | Maximum RGB distance to the line reference to confirm a real gap between offices |
-| `PATCH_MAX_DIST` | 25 | A reading counts as a patch only within this RGB distance of the calibrated patch colour. Half-visible patches mix with the floor and otherwise read as yellow (extra offices). Raise it if real patches are missed, lower it if extra offices appear |
+| `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | A reading counts as a patch only within this RGB distance of that patch's calibrated colour. Half-visible patches mix with the floor and otherwise read as yellow (extra offices), so keep blue/green/yellow at 25. Orange is far from the floor colour and needed ~80 % of the view at 25 (never detected): 40. Raise a colour's number if it is missed, lower it if extra offices appear |
 | `NUM_OFFICES` | 11 | Default arrival count; overridden by positional `N` |
 | `MAP` | Offices 2..12 | Editable course map for reference; not used for localization |
 | `CONTROL_HZ`, `STALE_SECONDS` | 20 Hz, 1 s | Control frequency and sensor timeout |
@@ -221,6 +221,10 @@ PID history reset during a stale-data stop.
 - Robot turns away from the tape: flip the sign of `KP`.
 - Robot spins / leaves the tape when it reaches an office: `/line_idx` jumped onto the bright patch. The log shows `Ignored N /line_idx jumps`. Lower `LINE_MAX_JUMP` (e.g. 40) if it still swerves at patches; raise it (e.g. 90) if it now loses the tape in sharp corners.
 - Wobbling: lower `KP` and/or `SPEED` before adding integral/derivative gains.
+- One colour never detected (orange was): put the robot fully on that patch, run
+  [PC] `ros2 run route_follower color_monitor`, and slowly push it off the patch. If the
+  `distance` is above that colour's `PATCH_MAX_DIST` while the patch still fills most of the view,
+  raise that colour's number (in steps of 5) in `PATCH_MAX_DIST`.
 - Missed patches: recalibrate with the command above or inspect
   [PC] `ros2 run route_follower color_monitor`. Missing or invalid calibration gives
   a loud warning and uses rough defaults; calibrate before the TA demonstration.

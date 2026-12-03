@@ -109,7 +109,7 @@ filter copes if Table 2 says how often. To measure it, with bringup + camera run
 | `VOTE_FRAMES`, `VOTE_MIN_SHARE` | 8, 0.6 | z = majority of the first 8 patch frames, `nothing` below 60 % |
 | `CONFIDENT_P` | 0.8 | When `CONFIDENT` is printed |
 | `SPEED`, `KP`, `MAX_TURN`, ... | D2 values | Driving: identical to D2, tune there first (see D2 README) |
-| `PATCH_MAX_DIST`, `LINE_MAX_DIST` | 25, 25 | Colour gates, as in D2 |
+| `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour patch limit, as in D2 (raise a colour's number if it is missed) |
 | `LINE_MAX_JUMP`, `LINE_REACQUIRE` | 60 px, 5 | Ignore `/line_idx` jumps onto patches, as in D2 |
 
 Python edits need no rebuild (symlink install): just restart the node.
