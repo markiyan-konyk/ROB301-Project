@@ -23,7 +23,8 @@ TURN_SLOWDOWN = 0.6    # in the sharpest turn, speed drops to (1 - 0.6) = 40% of
 LINE_MAX_JUMP = 60     # [px] a /line_idx jump bigger than this is the patch, not the tape:
                        # ignore it and keep the previous turn rate (fixes spinning at offices)
 PATCH_LINE_MAX_JUMP = 20  # [px] same, while a patch is in view (stops creeping onto the patch)
-LINE_REACQUIRE = 5     # with no patch in view, accept a new tape position after 5 steady readings
+LINE_REACQUIRE = 5     # accept a new tape position after 5 steady readings ...
+PATCH_REACQUIRE_WINDOW = 120  # ... with a patch in view only within 120 px of the centre
 HOLD_SMOOTHING = 0.2   # the held turn rate is a running average of the recent good turns
 CENTER = 320
 DEBOUNCE = 4           # consecutive frames needed to switch between patch and line
@@ -61,7 +62,8 @@ class Localizer(Node):
             self.get_logger().warning(warning)
         self.line_time = self.rgb_time = None
         self.line_idx = CENTER
-        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
+        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP,
+                               PATCH_REACQUIRE_WINDOW)
         self.line_ok = True        # latest /line_idx is the tape
         self.was_holding = False   # the last control tick ignored /line_idx
         self.patch_in_view = True  # the robot starts on a patch

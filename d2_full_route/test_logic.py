@@ -213,6 +213,17 @@ def main():
     assert abs(strict.good - 321) <= 20, strict.good          # stays on the tape position
     for idx in (330, 340, 350, 360, 370):                      # the tape moving (curve): followed
         assert strict.check(idx, patch_in_view=True)
+    # Lab: after a delivery turn / between close patches a patch stays in view and the tape
+    # reappeared > 20 px away: it was never accepted and the robot drove straight off.
+    after = LineGuard()
+    for idx in (230, 233, 229, 231):
+        assert not after.check(idx, patch_in_view=True)
+    assert after.check(230, patch_in_view=True) and after.good == 230   # steady near centre
+    for idx in (500, 502, 499, 501, 500, 500, 501):                     # steady but far out:
+        assert not after.check(idx, patch_in_view=True)                 # still ignored
+    for idx in (380, 330, 290, 345, 300, 370):                         # wandering: ignored
+        assert not after.check(idx, patch_in_view=True)
+    assert after.good == 230
     # Starting on a patch: nothing far from the centre is followed, so it drives straight.
     start = LineGuard()
     assert not start.check(620, patch_in_view=True) and start.good == 320

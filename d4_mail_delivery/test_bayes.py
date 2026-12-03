@@ -69,12 +69,14 @@ def main():
     assert route.count == 1
     feed(['line']*15)
     feed(['blue']*5 + ['green']*3)
-    assert events[-1] == 'blue'  # 5/8 >= .6.
+    assert events[-1] == 'blue'  # Emitted at arrival: 5 blue of 6 frames >= .6.
     assert route.count == 2
     feed(['line']*15)
-    feed(['green']*6, dt=.11)  # Arrival confirmed, but fewer than eight frames.
+    feed(['green']*6, dt=.11)  # Arrival confirmed with fewer than eight frames:
+    assert events[-1] == 'green'  # measured at arrival, while still ON_PATCH (lab fix).
+    assert route.state == 'ON_PATCH'
     feed(['line']*15)
-    assert events[-1] == 'nothing'
+    assert events[-1] == 'green'  # no second measurement when leaving
     assert len(events) == 4
     feed(['orange']*3)
     observer.reset_pending()

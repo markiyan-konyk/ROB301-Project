@@ -143,11 +143,16 @@ class LineGuard:
       in view only `patch_jump` (smaller): on a patch the brightest column is noise, and accepting
       60 px steps let the steering creep onto the patch (robot turned on straight tape);
     - a bigger jump is ignored (the caller keeps its previous turn rate);
-    - with no patch in view, a new position that stays put for `reacquire` readings is accepted
-      (tape found again); with a patch in view it never is (that is the patch)."""
+    - a new position that stays put for `reacquire` readings is accepted (tape found again).
+      With a patch in view only if it is within `patch_window` px of the image centre and
+      steady within `patch_jump`: the bright spot that spun the robot was at the image edge,
+      while the tape after a patch or a delivery turn is roughly ahead. (Never accepting it
+      while a patch was in view made the robot drive straight off the tape between close
+      patches and after delivery turns: lab-observed.)"""
 
-    def __init__(self, max_jump=60, reacquire=5, center=320, patch_jump=20):
+    def __init__(self, max_jump=60, reacquire=5, center=320, patch_jump=20, patch_window=120):
         self.max_jump, self.reacquire, self.patch_jump = max_jump, reacquire, patch_jump
+        self.center, self.patch_window = center, patch_window
         self.good = center          # last tape position
         self.candidate, self.count = None, 0
 
@@ -156,10 +161,11 @@ class LineGuard:
         if abs(idx - self.good) <= (self.patch_jump if patch_in_view else self.max_jump):
             self.good, self.candidate, self.count = idx, None, 0
             return True
-        if patch_in_view:
+        if patch_in_view and abs(idx - self.center) > self.patch_window:
             self.candidate, self.count = None, 0
             return False
-        if self.candidate is not None and abs(idx - self.candidate) <= self.max_jump:
+        steady = self.patch_jump if patch_in_view else self.max_jump
+        if self.candidate is not None and abs(idx - self.candidate) <= steady:
             self.count += 1
         else:
             self.count = 1

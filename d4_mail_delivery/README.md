@@ -87,10 +87,11 @@ patch causes an **update only**; each later detected patch causes one +1 predict
 and one update. `logic.py` contains the D1 Table 1 motion probabilities and Table 2
 measurement probabilities. These are course defaults, not measured robot accuracy.
 
-A measurement uses the first eight patch frames. At least five must agree (share
-at least 0.6); otherwise the measurement is `nothing`. Office arrival still waits
-for D2's confirmation. A confirmed patch that ends with fewer than eight samples
-also produces `nothing`, preserving the movement update. A short false glimpse
+A measurement is taken as soon as D2 confirms the arrival (at least 4 frames over
+0.5 s), from the patch frames seen so far (at most eight): the majority colour if it has
+at least 60 % of them, otherwise `nothing`. (Waiting for eight frames gave `nothing` on
+short patches, after the robot had already left them, and D4 then skipped deliveries:
+lab-observed.) The start patch is measured after eight frames or when the robot leaves it. A short false glimpse
 that never confirms produces no office event. Sensor outages discard partial votes.
 
 Every update prints all office probabilities with text bars and the best office;
@@ -108,8 +109,10 @@ terminal `CONFIDENT` label. Each target is delivered once.
 `PATCH_CENTER_DIST` is measured from the odometry position when delivery begins.
 The turn uses wrap-safe yaw error relative to the original heading; returning
 uses that same heading. Camera views during centering/turning/pausing do not count
-as new offices. After returning, drive straight until D2's confirmed line gap
-is detected, then resume line following. The third delivery stops immediately
+as new offices. After returning, line following resumes at once (an earlier version drove
+straight until a clean line gap was seen, and drove off the tape when the office was on a
+curve: lab-observed). The patch was already measured, so it is not counted twice. If a target
+is passed without delivering, the terminal says why (`NOT delivering to target office N: ...`). The third delivery stops immediately
 after returning to the route heading and prints the delivered-office summary.
 
 Both camera topics **and odometry** must be fresh (within 1 second), including
@@ -174,7 +177,8 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `MAX_TURN`, `TURN_SLOWDOWN` | 0.8, 0.6 | Limit turns and slow down in corners |
 | `LINE_MAX_JUMP` | 60 px | `/line_idx` is the brightest image column; near an office it can jump from the tape onto the bright patch (robot spun). Bigger jumps are ignored and the robot keeps its recent turn rate. Same as D2 |
 | `PATCH_LINE_MAX_JUMP` | 20 px | Same while a patch is in view (stops the steering creeping onto the patch on straight tape). Lower to 10 if it still turns entering a colour; raise to 30 if it loses the tape on curves near offices |
-| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | Readings to accept a new tape position (no patch in view); smoothing of the held turn |
+| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | Steady readings to accept a new tape position; smoothing of the held turn |
+| `PATCH_REACQUIRE_WINDOW` | 120 px | With a patch in view, a new steady tape position is accepted only this close to the image centre (the bright spot on a patch is at the edge). Lets it find the tape between close patches and after a delivery turn. Raise to 160 if it still drives straight off the tape there; lower to 80 if it swerves towards patches |
 | `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour RGB distance to count as that patch. Orange is far from the floor colour and was never detected at 25. Raise a colour's number if it is missed |
 | `LINE_MAX_DIST` | 25 | RGB distance to the calibrated line colour to confirm a real gap between offices |
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |

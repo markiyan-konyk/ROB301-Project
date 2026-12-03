@@ -38,7 +38,7 @@ def main():
             pose = (x+speed*math.cos(yaw)*.05, y+speed*math.sin(yaw)*.05,
                     angle_error(yaw+turn*.05, 0))
             now += .05
-            if delivery.phase in ('EXIT', 'DONE'):
+            if delivery.phase in ('FOLLOW', 'DONE'):
                 break
         else:
             raise AssertionError('Delivery failed to complete')
@@ -47,10 +47,7 @@ def main():
         assert abs(angle_error(start_yaw, pose[2])) <= .04
         assert delivery.delivered[-1] == office
         if index < 2:
-            assert delivery.phase == 'EXIT'
-            assert delivery.step(pose, now) == (.05, 0)
-            delivery.line_reacquired()
-            assert delivery.phase == 'FOLLOW'
+            assert delivery.phase == 'FOLLOW'  # straight back to line following (lab fix)
             assert not delivery.consider(office, .99, pose)
         else:
             assert delivery.phase == 'DONE'

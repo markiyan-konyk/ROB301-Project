@@ -142,7 +142,8 @@ the symlink install, Python edits need no rebuild.
 | `TURN_SLOWDOWN` | 0.6 | In the sharpest turn the speed drops to 40% of `SPEED` |
 | `LINE_MAX_JUMP` | 60 px | `/line_idx` is only the brightest image column, and a colour patch is brighter than the floor, so near an office it can jump from the tape onto the patch (that made the robot spin). A jump bigger than this is ignored and the robot keeps the turn rate it had. Lower it if it still swerves at patches, raise it if it loses the tape in sharp corners |
 | `PATCH_LINE_MAX_JUMP` | 20 px | The same limit while a patch is in view: on the patch the brightest column is noise and bigger steps let the steering creep onto it (robot turned on straight tape when entering a colour). Lower it (e.g. 10) if it still turns when entering a colour on straight tape; raise it (e.g. 30) if it loses the tape on curves near offices |
-| `LINE_REACQUIRE` | 5 | With no patch in view, a new tape position is accepted after 5 steady readings (tape found again) |
+| `LINE_REACQUIRE` | 5 | A new tape position is accepted after 5 steady readings (tape found again) |
+| `PATCH_REACQUIRE_WINDOW` | 120 px | With a patch in view, only if it is this close to the image centre (the bright spot on a patch is at the edge). Lets it find the tape between close patches. Raise to 160 if it drives straight off the tape between close patches; lower to 80 if it swerves towards patches |
 | `HOLD_SMOOTHING` | 0.2 | The held turn rate is a running average of the recent good turns |
 | `CENTER` | 320 | Center of the 640-pixel camera image |
 | `DEBOUNCE` | 4 frames | Consecutive patch-vs-line readings required to switch state |
