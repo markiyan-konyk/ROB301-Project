@@ -22,6 +22,7 @@ MAX_TURN = 0.8         # [rad/s]; was 0.5
 TURN_SLOWDOWN = 0.6    # in the sharpest turn, speed drops to (1 - 0.6) = 40% of SPEED
 LINE_MAX_JUMP = 60     # [px] a /line_idx jump bigger than this is the patch, not the tape:
                        # ignore it and keep the previous turn rate (fixes spinning at offices)
+PATCH_LINE_MAX_JUMP = 20  # [px] same, while a patch is in view (stops creeping onto the patch)
 LINE_REACQUIRE = 5     # with no patch in view, accept a new tape position after 5 steady readings
 HOLD_SMOOTHING = 0.2   # the held turn rate is a running average of the recent good turns
 CENTER = 320
@@ -54,8 +55,9 @@ class RouteFollower(Node):
             self.get_logger().warning(warning)
         self.line_time = self.rgb_time = None
         self.line_idx = CENTER
-        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER)
+        self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
         self.line_ok = True        # latest /line_idx is the tape
+        self.was_holding = False   # the last control tick ignored /line_idx
         self.patch_in_view = True  # the robot starts on a patch
         self.held_turn = 0.0       # turn rate kept while /line_idx is not trusted
         self.ignored = 0           # ignored /line_idx readings since the last log line
@@ -123,10 +125,14 @@ class RouteFollower(Node):
                 self.last_warning = now
             return
         if self.line_ok:
+            if self.was_holding:
+                self.pid.previous = None   # no derivative kick from the readings we skipped
+            self.was_holding = False
             turn = self.pid.update(CENTER-self.line_idx, dt)
             self.held_turn += HOLD_SMOOTHING * (turn - self.held_turn)
         else:
             turn = self.held_turn      # /line_idx jumped onto a patch: keep turning as before
+            self.was_holding = True
         if self.ignored and now-self.last_warning >= WARNING_INTERVAL:
             self.get_logger().info(f'Ignored {self.ignored} /line_idx jumps (patch, not tape), '
                                    f'holding turn {self.held_turn:+.2f} rad/s')

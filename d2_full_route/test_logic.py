@@ -199,6 +199,20 @@ def main():
     # Scattered readings (no tape anywhere) are never accepted.
     for idx in (50, 400, 120, 560, 30, 610, 90, 500):
         assert not guard.check(idx, patch_in_view=False)
+    # Lab: on straight tape it turned right on entering a patch. With the patch filling the
+    # view the brightest column is noise; 60 px steps let it creep right step by step.
+    creep = [350, 300, 340, 390, 440, 490, 540, 590, 630]   # each step <= 60 px
+    loose = LineGuard(max_jump=60, patch_jump=60)            # the old behaviour
+    assert loose.check(320, False) and all(loose.check(i, True) for i in creep)
+    assert loose.good == 630                                  # crept all the way right
+    strict = LineGuard()                                     # patch_jump = 20
+    for idx in (320, 322, 318, 321):
+        assert strict.check(idx, patch_in_view=False)
+    for idx in creep:
+        strict.check(idx, patch_in_view=True)
+    assert abs(strict.good - 321) <= 20, strict.good          # stays on the tape position
+    for idx in (330, 340, 350, 360, 370):                      # the tape moving (curve): followed
+        assert strict.check(idx, patch_in_view=True)
     # Starting on a patch: nothing far from the centre is followed, so it drives straight.
     start = LineGuard()
     assert not start.check(620, patch_in_view=True) and start.good == 320

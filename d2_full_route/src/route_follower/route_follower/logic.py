@@ -139,19 +139,21 @@ class LineGuard:
     /line_idx is only the brightest image column. Near an office the colour patch is brighter
     than the floor, so the brightest column can jump from the tape onto the patch (hundreds of
     pixels): steering on that spun the robot off the course. The tape itself moves smoothly, so:
-    - a reading within `max_jump` pixels of the last tape position is the tape;
+    - a reading within `max_jump` pixels of the last tape position is the tape; while a patch is
+      in view only `patch_jump` (smaller): on a patch the brightest column is noise, and accepting
+      60 px steps let the steering creep onto the patch (robot turned on straight tape);
     - a bigger jump is ignored (the caller keeps its previous turn rate);
     - with no patch in view, a new position that stays put for `reacquire` readings is accepted
       (tape found again); with a patch in view it never is (that is the patch)."""
 
-    def __init__(self, max_jump=60, reacquire=5, center=320):
-        self.max_jump, self.reacquire = max_jump, reacquire
+    def __init__(self, max_jump=60, reacquire=5, center=320, patch_jump=20):
+        self.max_jump, self.reacquire, self.patch_jump = max_jump, reacquire, patch_jump
         self.good = center          # last tape position
         self.candidate, self.count = None, 0
 
     def check(self, idx, patch_in_view):
         """Call once per /line_idx message. True: steer on idx. False: ignore it."""
-        if abs(idx - self.good) <= self.max_jump:
+        if abs(idx - self.good) <= (self.patch_jump if patch_in_view else self.max_jump):
             self.good, self.candidate, self.count = idx, None, 0
             return True
         if patch_in_view:
