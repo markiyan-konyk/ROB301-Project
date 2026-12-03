@@ -88,14 +88,19 @@ def calibration_warnings(means):
     return warnings
 
 
+def patch_gate(max_dist, name):
+    """max_dist is one number for every patch colour, or a dict {colour: distance}."""
+    return max_dist[name] if isinstance(max_dist, dict) else max_dist
+
+
 def classify(rgb, means, max_dist=PATCH_MAX_DIST):
     """Keep the lab-tested patch gate, then identify hue using channel comparisons."""
     nearest_name, dist = nearest(rgb, means)
-    if nearest_name == 'line' or dist > max_dist:
+    if nearest_name == 'line' or dist > patch_gate(max_dist, nearest_name):
         return 'line'
     name = patch_color(rgb, means)
     # A rule must not assign a colour far from its own calibrated reference.
-    if name == 'line' or math.dist(rgb, means[name]) > max_dist:
+    if name == 'line' or math.dist(rgb, means[name]) > patch_gate(max_dist, name):
         return 'line'
     return name
 
@@ -126,6 +131,41 @@ class PID:
             self.integral = candidate
         self.previous = error
         return max(-self.limit, min(self.limit, raw))
+
+
+class LineGuard:
+    """Decide whether a /line_idx reading is the tape.
+
+    /line_idx is only the brightest image column. Near an office the colour patch is brighter
+    than the floor, so the brightest column can jump from the tape onto the patch (hundreds of
+    pixels): steering on that spun the robot off the course. The tape itself moves smoothly, so:
+    - a reading within `max_jump` pixels of the last tape position is the tape;
+    - a bigger jump is ignored (the caller keeps its previous turn rate);
+    - with no patch in view, a new position that stays put for `reacquire` readings is accepted
+      (tape found again); with a patch in view it never is (that is the patch)."""
+
+    def __init__(self, max_jump=60, reacquire=5, center=320):
+        self.max_jump, self.reacquire = max_jump, reacquire
+        self.good = center          # last tape position
+        self.candidate, self.count = None, 0
+
+    def check(self, idx, patch_in_view):
+        """Call once per /line_idx message. True: steer on idx. False: ignore it."""
+        if abs(idx - self.good) <= self.max_jump:
+            self.good, self.candidate, self.count = idx, None, 0
+            return True
+        if patch_in_view:
+            self.candidate, self.count = None, 0
+            return False
+        if self.candidate is not None and abs(idx - self.candidate) <= self.max_jump:
+            self.count += 1
+        else:
+            self.count = 1
+        self.candidate = idx
+        if self.count >= self.reacquire:
+            self.good, self.candidate, self.count = idx, None, 0
+            return True
+        return False
 
 
 class Route:
