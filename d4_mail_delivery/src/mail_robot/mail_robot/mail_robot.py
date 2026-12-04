@@ -38,8 +38,8 @@ LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a
 # at 25: half-visible patches land near yellow and would count as extra offices.
 PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 CONFIDENT_P = 0.8
-DELIVER_P = 0.7
-PATCH_CENTER_DIST = 0.10  # metres forward after a confident patch observation
+DELIVER_P = 0.0        # no confidence minimum: deliver if the best office is a remaining target
+PATCH_CENTER_DIST = 0.10  # metres forward after selecting a target office
 ANGULAR_SPEED = 0.4     # rad/s during delivery turns
 YAW_TOLERANCE = 0.04    # radians
 DELIVERY_PAUSE = 2.0    # seconds facing the office

@@ -106,11 +106,18 @@ def main():
                 robot.on_odom(pose_msg)
                 robot.control()
                 assert robot.pub.messages[-1].twist.linear.x == .05
-                # Force a known prior to test trigger wiring, not sensor accuracy.
-                robot.bayes.belief = [0., 1.] + [0.]*9
+                # A target wins even below 70%; exact ties retain the existing first maximum.
                 robot.on_measurement('green')
+                assert robot.bayes.best()[0] == 3
+                assert robot.bayes.best()[1] < .7
                 assert robot.delivery.phase == 'CENTER'
                 assert robot.bayes.patches == 1
+                # Compare all offices, not just targets: best office 3 is not a target here.
+                non_target = node_module.MailRobot([4, 5, 6])
+                non_target.on_odom(pose_msg)
+                non_target.on_measurement('green')
+                assert non_target.bayes.best()[0] == 3
+                assert non_target.delivery.phase == 'FOLLOW'
                 for phase in ('CENTER', 'TURN_LEFT', 'PAUSE', 'TURN_BACK'):
                     robot.delivery.phase = phase
                     robot.line_time = robot.rgb_time = now[0]

@@ -1,7 +1,7 @@
 # Deliverable 4: mail delivery
 
 From an unknown starting patch, localize and deliver to three distinct requested
-offices. At each confident target, drive forward 0.10 m using odometry, stop,
+offices. When the best-guess office is a remaining target, drive forward 0.10 m using odometry, stop,
 turn left 90 degrees, pause 2 seconds, turn back, and resume. After delivery
 three, keep publishing zero velocity until Ctrl+C. Targets are visited in
 encounter order, not the order entered.
@@ -101,10 +101,11 @@ The plot highlights the best office and exits quietly on a headless Linux sessio
 
 ## Delivery behavior
 
-After a patch update, deliver only if the most probable office is an undelivered
-target and its probability is at least `DELIVER_P` (0.7). If uncertain, continue
-around the loop and try on a later pass. This threshold is separate from the 0.8
-terminal `CONFIDENT` label. Each target is delivered once.
+After a patch update, deliver if the most probable office across all 11 offices
+is an undelivered target. `DELIVER_P = 0.0` removes the minimum confidence requirement:
+even a low-probability best guess triggers delivery. Exact ties use the lowest office
+number, matching the existing best-guess display. The 0.8 terminal `CONFIDENT` label
+does not control delivery. Each target is delivered once.
 
 `PATCH_CENTER_DIST` is measured from the odometry position when delivery begins.
 The turn uses wrap-safe yaw error relative to the original heading; returning
@@ -183,7 +184,7 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
 | `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps; long settings can miss short patches/gaps |
 | `CONFIDENT_P` | 0.8 | Terminal confidence label |
-| `DELIVER_P` | 0.7 | Minimum probability for delivery |
+| `DELIVER_P` | 0.0 | No confidence minimum; best office must still be a remaining target |
 | `PATCH_CENTER_DIST` | 0.10 m | Approach distance; adjust if before/after patch center |
 | `ANGULAR_SPEED`, `YAW_TOLERANCE` | 0.4 rad/s, 0.04 rad | Delivery turn control |
 | `DELIVERY_PAUSE` | 2 s | Pause facing the office |
