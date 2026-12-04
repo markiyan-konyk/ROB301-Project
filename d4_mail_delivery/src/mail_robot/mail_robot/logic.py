@@ -398,6 +398,7 @@ class Realign:
         self.colour_count = self.line_count = 0
         self.since = None
         self.readings = []
+        self.tape_idx = None                # median tape position while stopped
         self.turn = self.turn_seconds = self.angle = 0.0
 
     def observe(self, is_tape, now):
@@ -423,8 +424,9 @@ class Realign:
                 self.readings.append(idx)
             if now-self.since < self.stop_seconds:
                 return 0.0, 0.0
-            if self.readings:
-                error = self.center - sorted(self.readings)[len(self.readings)//2]
+            self.tape_idx = sorted(self.readings)[len(self.readings)//2] if self.readings else None
+            if self.tape_idx is not None:
+                error = self.center - self.tape_idx
                 self.angle = max(-self.max_angle, min(self.max_angle,
                                                       self.fraction*error/self.px_per_rad))
             else:

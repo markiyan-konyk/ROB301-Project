@@ -41,12 +41,13 @@ PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 REALIGN_LINE_FRAMES = 3      # tape-colour frames after a colour that start the realignment
 REALIGN_STOP_SECONDS = 0.3   # standing still first
 REALIGN_MAX_ERROR = 120      # [px] a reading further off is a bright spot on a patch: not used
-REALIGN_FRACTION = 0.25      # turn only this share of the angle to the tape (lab: 0.5 still overshot)
-REALIGN_MAX_ANGLE = 0.06     # [rad] (~3.5 deg) largest turn on the spot; 0 = no turn at all
+REALIGN_FRACTION = 0.4       # turn only this share of the angle to the tape (lab: 0.5 a bit much,
+                             # 0.25 too little)
+REALIGN_MAX_ANGLE = 0.15     # [rad] largest turn on the spot; 0 = no turn at all
 REALIGN_TURN_RATE = 0.2      # [rad/s] turning speed on the spot
-SLOW_SPEED = 0.022           # [m/s] creeping speed after the turn
+SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
 SLOW_SECONDS = 1.5           # creeping time, then SPEED again
-NO_TURN_SLOW_SPEED = 0.018   # with --no-turn: no turn on the spot, creep this slowly instead
+NO_TURN_SLOW_SPEED = 0.02    # with --no-turn: no turn on the spot, creep this slowly instead
 NO_TURN_SLOW_SECONDS = 2.0   # ...for this long (4 cm), steering gently onto the tape
 SLOW_MAX_TURN = 0.3          # [rad/s] gentle steering while creeping (no swing into the next colour)
 PATCH_ANCHOR = True          # ON a colour, steer only on a bright spot within PATCH_LINE_MAX_JUMP
@@ -199,7 +200,11 @@ class Localizer(Node):
                 self.pid.reset()
                 self.held_turn = 0.0
                 self.was_holding = True
-                self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
+                # Steer at once on a reading near where the tape should be after the turn
+                # (no 5-reading wait before trusting the tape again)
+                expected = CENTER if self.realign.tape_idx is None else round(
+                    self.realign.tape_idx + self.realign.angle * self.realign.px_per_rad)
+                self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, expected, PATCH_LINE_MAX_JUMP)
                 self.line_ok = False
             return
         slow = self.realign.phase == 'SLOW'
