@@ -54,40 +54,37 @@ def main():
             assert delivery.step(pose, now) == (0, 0)
             assert not delivery.consider(3, 1, pose)
     assert delivery.remaining == []
-    # Colour -> tape: stop, turn on the spot onto the tape, creep, then normal.
-    r = Realign()
-    assert not any(r.observe(True, t) for t in range(5))          # tape only: nothing
-    for t in range(4):
-        assert not r.observe(False, t)                              # on a colour
-    assert not r.observe(True, 5) and not r.observe(True, 5.1)
-    assert r.observe(True, 5.2) and r.phase == 'STOP'               # 3 tape frames after it
-    assert r.step(5.3, 420, True) == (0, 0)                         # standing still
-    r.step(5.6, 420, True)
-    assert r.phase == 'ROTATE'
-    speed, turn = r.step(5.7, 420, True)                            # tape right of centre
-    assert speed == 0 and turn < 0                                  # turn right, on the spot
-    assert r.step(5.8, 600, True) == (0, 0)                         # far spot (280 px): not chased
-    assert r.step(5.9, 330, True) == (0, 0)                         # aligned: 2 readings
-    r.step(6.0, 325, True)
-    assert r.phase == 'SLOW' and r.step(6.5, 320, True) is None
-    r.step(7.1, 320, True)
+    # Colour -> tape: stop, a tiny turn towards the tape, creep, then normal.
+    def started(**kw):
+        r = Realign(**kw)
+        for t in range(4):
+            assert not r.observe(False, t)                          # on a colour
+        assert not r.observe(True, 5) and not r.observe(True, 5.1)
+        assert r.observe(True, 5.2) and r.phase == 'STOP'           # 3 tape frames after it
+        return r
+    assert not any(Realign().observe(True, t) for t in range(9))   # tape only: nothing
+    r = started()
+    for t, idx in ((5.25, 420), (5.35, 425), (5.45, 600)):          # 600: bright spot, not used
+        assert r.step(t, idx, True) == (0, 0)                       # standing still
+    speed, turn = r.step(5.55, 420, True)
+    assert r.phase == 'TURN' and speed == 0 and turn == -.2         # tape right: turn right
+    assert abs(r.angle + .5*100/530) < 1e-9                         # half of ~11 deg = ~5 deg
+    turned, t = 0.0, 5.55
+    while r.phase == 'TURN':
+        turned += turn*.05
+        t += .05
+        speed, turn = r.step(t, 420, True) or (None, 0)
+    assert abs(turned) <= .15 and r.phase == 'SLOW'                 # tiny, capped
+    assert r.step(t+1.0, 320, True) is None and r.phase == 'SLOW'
+    r.step(t+1.6, 320, True)
     assert r.phase is None                                          # back to normal speed
-    r = Realign()
-    for t in range(4):
-        r.observe(False, t)
-    for t in (5, 5.1, 5.2):
-        r.observe(True, t)
-    r.step(5.6, 500, True)
-    r.step(7.7, 500, True)
-    assert r.phase == 'SLOW'                                        # timeout: never hangs
-    r = Realign(max_error=120)                                      # far spot only: no waiting
-    for t in range(4):
-        r.observe(False, t)
-    for t in (5, 5.1, 5.2):
-        r.observe(True, t)
-    r.step(5.6, 560, True)
-    assert r.step(5.7, 560, True) == (0, 0) and r.step(5.8, 560, True) == (0, 0)
-    assert r.phase == 'SLOW'
+    r = started(max_error=250)                                      # tape far left: capped 9 deg
+    r.step(5.3, 100, True)
+    r.step(5.6, 100, True)
+    assert r.angle == .15
+    r = started()                                                   # only a far spot: no turn
+    r.step(5.3, 630, True)
+    assert r.step(5.6, 630, True) == (0, 0) and r.angle == 0 and r.phase == 'SLOW'
     print('Delivery geometry and completion checks passed.')
 
 

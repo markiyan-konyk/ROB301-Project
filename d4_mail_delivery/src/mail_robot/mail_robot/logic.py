@@ -372,29 +372,33 @@ class Delivery:
 
 
 class Realign:
-    """Colour -> tape: stop, turn on the spot until the tape is centred, creep on, then full speed.
+    """Colour -> tape: stop, a TINY turn towards the tape, creep on gently, then full speed.
 
     Lab: between close offices the tape is only ~10 cm. The robot noticed the tape late, turned
-    too hard and was on the next colour before it had corrected. Phases:
-      None    normal line following
-      STOP    zero velocity for stop_seconds (let the robot settle)
-      ROTATE  turn on the spot towards /line_idx until it is within tolerance px of the centre
-              for `steady` new readings (or rotate_timeout). Readings further than max_error
-              from the centre are not taken as the tape (bright spot on a patch): no turning.
-      SLOW    the caller line-follows at its slow speed for slow_seconds, then None."""
+    too hard and was on the next colour before it had corrected. A closed-loop turn on the spot
+    then overshot badly (the camera lags the rotation) and the robot lost the tape. So the turn
+    is open loop and small: while standing still, take the median tape position; turn only
+    `fraction` of that angle, at most max_angle, at a slow fixed rate; then the caller creeps.
+      None   normal line following
+      STOP   zero velocity for stop_seconds, collecting /line_idx readings
+      TURN   turn on the spot for the computed (short) time
+      SLOW   the caller line-follows slowly and gently for slow_seconds, then None
+    Readings further than max_error px from the centre are not the tape (bright spot on a
+    patch) and are not used."""
 
-    def __init__(self, colour_frames=4, line_frames=3, stop_seconds=0.3, tolerance=25, steady=2,
-                 max_error=250, gain=0.003, min_turn=0.12, max_turn=0.3, rotate_timeout=2.0,
-                 slow_seconds=1.0, center=320):
+    def __init__(self, colour_frames=4, line_frames=3, stop_seconds=0.3, max_error=120,
+                 px_per_rad=530.0, fraction=0.5, max_angle=0.15, turn_rate=0.2,
+                 slow_seconds=1.5, center=320):
         self.colour_frames, self.line_frames = colour_frames, line_frames
-        self.stop_seconds, self.tolerance, self.steady = stop_seconds, tolerance, steady
-        self.max_error, self.gain = max_error, gain
-        self.min_turn, self.max_turn = min_turn, max_turn
-        self.rotate_timeout, self.slow_seconds, self.center = rotate_timeout, slow_seconds, center
+        self.stop_seconds, self.max_error, self.px_per_rad = stop_seconds, max_error, px_per_rad
+        self.fraction, self.max_angle, self.turn_rate = fraction, max_angle, turn_rate
+        self.slow_seconds, self.center = slow_seconds, center
         self.phase = None
         self.on_colour = False
-        self.colour_count = self.line_count = self.good = self.far = 0
+        self.colour_count = self.line_count = 0
         self.since = None
+        self.readings = []
+        self.turn = self.turn_seconds = self.angle = 0.0
 
     def observe(self, is_tape, now):
         """Call per colour frame (is_tape = calibrated tape colour). True: realignment started."""
@@ -408,33 +412,35 @@ class Realign:
             self.on_colour = True
         if self.on_colour and self.line_count >= self.line_frames and self.phase is None:
             self.on_colour = False
-            self.phase, self.since, self.good, self.far = 'STOP', now, 0, 0
+            self.phase, self.since, self.readings = 'STOP', now, []
             return True
         return False
 
     def step(self, now, idx, new_reading):
-        """(speed, turn) during STOP/ROTATE; None when the caller should line-follow."""
+        """(speed, turn) during STOP/TURN; None when the caller should line-follow."""
         if self.phase == 'STOP':
-            if now-self.since >= self.stop_seconds:
-                self.phase, self.since = 'ROTATE', now
+            if new_reading and abs(self.center - idx) <= self.max_error:
+                self.readings.append(idx)
+            if now-self.since < self.stop_seconds:
+                return 0.0, 0.0
+            if self.readings:
+                error = self.center - sorted(self.readings)[len(self.readings)//2]
+                self.angle = max(-self.max_angle, min(self.max_angle,
+                                                      self.fraction*error/self.px_per_rad))
+            else:
+                self.angle = 0.0                    # no tape seen: no turn
+            self.turn = math.copysign(self.turn_rate, self.angle)
+            self.turn_seconds = abs(self.angle)/self.turn_rate
+            self.phase, self.since = 'TURN', now
+        if self.phase == 'TURN':
+            if now-self.since < self.turn_seconds:
+                return 0.0, self.turn
+            self.phase, self.since = 'SLOW', now
             return 0.0, 0.0
-        if self.phase == 'ROTATE':
-            error = self.center - idx
-            if new_reading:
-                self.good = self.good + 1 if abs(error) <= self.tolerance else 0
-                self.far = self.far + 1 if abs(error) > self.max_error else 0
-            # aligned, timed out, or only a far-off bright spot (a patch, not the tape): stop turning
-            if (self.good >= self.steady or self.far >= self.steady
-                    or now-self.since >= self.rotate_timeout):
-                self.phase, self.since = 'SLOW', now
-                return 0.0, 0.0
-            if abs(error) <= self.tolerance or abs(error) > self.max_error:
-                return 0.0, 0.0
-            return 0.0, math.copysign(max(self.min_turn, min(self.max_turn, self.gain*abs(error))), error)
         if self.phase == 'SLOW' and now-self.since >= self.slow_seconds:
             self.phase = None
         return None
 
     def reset(self):
         self.phase = None
-        self.colour_count = self.line_count = self.good = 0
+        self.colour_count = self.line_count = 0
