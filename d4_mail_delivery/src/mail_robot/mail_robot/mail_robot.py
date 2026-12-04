@@ -16,7 +16,7 @@ from .logic import (BLUE_GREEN_SAME_MODEL, MEASUREMENT_MODEL, PID, LineGuard, Re
                     sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets)
 
 # ---- Tunable constants (Remote PC) ----
-SPEED = 0.05           # forward speed on straight tape [m/s]
+SPEED = 0.045          # forward speed on straight tape [m/s] (was 0.05)
 KP = 0.003             # [rad/s per pixel]; was 0.002, too weak in the corners
 KI = 0.0
 KD = 0.0
@@ -44,9 +44,9 @@ REALIGN_MAX_ERROR = 120      # [px] a reading further off is a bright spot on a 
 REALIGN_FRACTION = 0.25      # turn only this share of the angle to the tape (lab: 0.5 still overshot)
 REALIGN_MAX_ANGLE = 0.06     # [rad] (~3.5 deg) largest turn on the spot; 0 = no turn at all
 REALIGN_TURN_RATE = 0.2      # [rad/s] turning speed on the spot
-SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
+SLOW_SPEED = 0.022           # [m/s] creeping speed after the turn
 SLOW_SECONDS = 1.5           # creeping time, then SPEED again
-NO_TURN_SLOW_SPEED = 0.02    # with --no-turn: no turn on the spot, creep this slowly instead
+NO_TURN_SLOW_SPEED = 0.018   # with --no-turn: no turn on the spot, creep this slowly instead
 NO_TURN_SLOW_SECONDS = 2.0   # ...for this long (4 cm), steering gently onto the tape
 SLOW_MAX_TURN = 0.3          # [rad/s] gentle steering while creeping (no swing into the next colour)
 PATCH_ANCHOR = True          # ON a colour, steer only on a bright spot within PATCH_LINE_MAX_JUMP

@@ -79,7 +79,7 @@ def main():
                 frame('blue')
             assert node.bayes.patches == 1
             assert len(node.belief_pub.messages[-1].data) == 11
-            assert node.pub.messages[-1].twist.linear.x == .05
+            assert node.pub.messages[-1].twist.linear.x == node_module.SPEED
             # Timeout stops before processing more frames; recovery must not duplicate start.
             now[0] += 2
             node.control()
@@ -105,7 +105,7 @@ def main():
                                               orientation=NS(x=0., y=0., z=0., w=1.))))
                 robot.on_odom(pose_msg)
                 robot.control()
-                assert robot.pub.messages[-1].twist.linear.x == .05
+                assert robot.pub.messages[-1].twist.linear.x == node_module.SPEED
                 # Force a known prior to test trigger wiring, not sensor accuracy.
                 robot.bayes.belief = [0., 0., 1.] + [0.]*8     # office 3 (yellow), a target
                 robot.on_measurement('yellow')
@@ -133,7 +133,7 @@ def main():
                     robot.on_rgb(NS(data=logic.DEFAULT_COLORS['line']))
                     robot.control()
                 assert robot.route.state == 'FOLLOW_LINE'
-                assert robot.pub.messages[-1].twist.linear.x == .05
+                assert robot.pub.messages[-1].twist.linear.x == node_module.SPEED
                 for _ in range(8):
                     now[0] += .1
                     robot.on_line(NS(data=320))
