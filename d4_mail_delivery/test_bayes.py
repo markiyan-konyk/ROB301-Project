@@ -38,7 +38,7 @@ def main():
         bayes = BayesFilter(MAP)
         for step in range(33):
             bayes.observe(MAP[(start+step) % 11])
-        assert bayes.best()[0] == (start+32) % 11 + 2
+        assert bayes.best()[0] == (start+32) % 11 + 1
         assert math.isclose(sum(bayes.belief), 1)
 
     # The nodes use D2's Route unchanged, started in FOLLOW_LINE so the start patch is measured.

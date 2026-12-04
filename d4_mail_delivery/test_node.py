@@ -107,8 +107,8 @@ def main():
                 robot.control()
                 assert robot.pub.messages[-1].twist.linear.x == .05
                 # Force a known prior to test trigger wiring, not sensor accuracy.
-                robot.bayes.belief = [0., 1.] + [0.]*9
-                robot.on_measurement('green')
+                robot.bayes.belief = [0., 0., 1.] + [0.]*8     # office 3 (yellow), a target
+                robot.on_measurement('yellow')
                 assert robot.delivery.phase == 'CENTER'
                 assert robot.bayes.patches == 1
                 for phase in ('CENTER', 'TURN_LEFT', 'PAUSE', 'TURN_BACK'):

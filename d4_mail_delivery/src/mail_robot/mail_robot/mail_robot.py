@@ -12,7 +12,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import (PID, LineGuard, Realign, Route, calibration_warnings, classify, confirmed_line, load_colors,
+from .logic import (BLUE_GREEN_SAME_MODEL, MEASUREMENT_MODEL, PID, LineGuard, Realign, Route, calibration_warnings, classify, confirmed_line, load_colors,
                     sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets)
 
 # ---- Tunable constants (Remote PC) ----
@@ -41,21 +41,27 @@ PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 REALIGN_LINE_FRAMES = 3      # tape-colour frames after a colour that start the realignment
 REALIGN_STOP_SECONDS = 0.3   # standing still first
 REALIGN_TOLERANCE = 25       # [px] tape this close to the centre counts as aligned
+REALIGN_MAX_ERROR = 120      # [px] a reading further off is a bright spot on a patch: no turning
 REALIGN_MAX_TURN = 0.3       # [rad/s] turning on the spot (slows to 0.12 near the tape)
 REALIGN_TIMEOUT = 2.0        # [s] longest turn on the spot
 SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
 SLOW_SECONDS = 1.0           # creeping time, then SPEED again
+HOLD_MAX_TURN = 0.2          # [rad/s] largest held turn while a patch is in view (a held right
+                             # correction turned the robot right across a whole patch)
+BLUE_GREEN_SAME = True       # blue/green readings count as "blue or green" in the Bayes filter
+                             # (they read almost the same). False: the course's Table 2
 CONFIDENT_P = 0.8
 DELIVER_P = 0.7
 PATCH_CENTER_DIST = 0.10  # metres forward after a confident patch observation
 ANGULAR_SPEED = 0.4     # rad/s during delivery turns
 YAW_TOLERANCE = 0.04    # radians
 DELIVERY_PAUSE = 2.0    # seconds facing the office
-MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
+MAP = ['blue', 'blue', 'yellow', 'green', 'green', 'orange', 'yellow', 'orange', 'blue', 'orange', 'yellow']
+#        1       2       3         4        5        6         7         8         9       10        11
 CONTROL_HZ = 20.0
 STALE_SECONDS = 1.0
 WARNING_INTERVAL = 2.0
-# MAP is editable on demo day; indices correspond to offices 2..12.
+# MAP is our course: offices 1..11 in driving order (11 wraps to 1).
 
 
 class Localizer(Node):
@@ -65,7 +71,7 @@ class Localizer(Node):
         # of its frames) when the arrival is confirmed; sees the tape -> ready for the next one.
         self.route = Route(float('inf'), DEBOUNCE, PATCH_CONFIRM_SECONDS, LINE_CONFIRM_SECONDS)
         self.route.state = 'FOLLOW_LINE'  # so the starting patch is measured too
-        self.bayes = BayesFilter(MAP)
+        self.bayes = BayesFilter(MAP, BLUE_GREEN_SAME_MODEL if BLUE_GREEN_SAME else MEASUREMENT_MODEL)
         self.stop_after = stop_after
         self.finished = False
         self.pid = PID(KP, KI, KD, MAX_TURN)
@@ -83,7 +89,7 @@ class Localizer(Node):
         self.held_turn = 0.0       # turn rate kept while /line_idx is not trusted
         self.ignored = 0           # ignored /line_idx readings since the last log line
         self.realign = Realign(DEBOUNCE, REALIGN_LINE_FRAMES, REALIGN_STOP_SECONDS, REALIGN_TOLERANCE,
-                               max_turn=REALIGN_MAX_TURN, rotate_timeout=REALIGN_TIMEOUT,
+                               max_error=REALIGN_MAX_ERROR, max_turn=REALIGN_MAX_TURN, rotate_timeout=REALIGN_TIMEOUT,
                                slow_seconds=SLOW_SECONDS, center=CENTER)
         self.raw_idx = CENTER      # latest /line_idx, unfiltered (used while turning on the spot)
         self.new_raw = False
@@ -140,7 +146,7 @@ class Localizer(Node):
         self.bayes.observe(measurement)
         self.publish_belief()
         self.get_logger().info(f'Patch {self.bayes.patches}: measurement={measurement}')
-        for office, probability in enumerate(self.bayes.belief, 2):
+        for office, probability in enumerate(self.bayes.belief, 1):
             self.get_logger().info(f'Office {office:2}: {probability:.3f} {"#" * round(40*probability)}')
         office, probability = self.bayes.best()
         confident = ' CONFIDENT' if probability > CONFIDENT_P else ''
@@ -196,6 +202,8 @@ class Localizer(Node):
             self.held_turn += HOLD_SMOOTHING * (turn - self.held_turn)
         else:
             turn = self.held_turn      # /line_idx jumped onto a patch: keep turning as before
+            if self.patch_in_view:     # ...but gently: not a hard turn across the whole patch
+                turn = max(-HOLD_MAX_TURN, min(HOLD_MAX_TURN, turn))
             self.was_holding = True
         if self.ignored and now-self.last_warning >= WARNING_INTERVAL:
             self.get_logger().info(f'Ignored {self.ignored} /line_idx jumps (patch, not tape), '

@@ -8,7 +8,7 @@ from mail_robot.logic import Delivery, Realign, angle_error, validate_targets
 
 
 def main():
-    for targets in ([2, 3], [2, 2, 3], [1, 3, 4], [2, 3, 13], [2, 3, 4, 5]):
+    for targets in ([2, 3], [2, 2, 3], [0, 3, 4], [2, 3, 12], [2, 3, 4, 5]):
         try:
             validate_targets(targets)
         except ValueError:
@@ -80,6 +80,14 @@ def main():
     r.step(5.6, 500, True)
     r.step(7.7, 500, True)
     assert r.phase == 'SLOW'                                        # timeout: never hangs
+    r = Realign(max_error=120)                                      # far spot only: no waiting
+    for t in range(4):
+        r.observe(False, t)
+    for t in (5, 5.1, 5.2):
+        r.observe(True, t)
+    r.step(5.6, 560, True)
+    assert r.step(5.7, 560, True) == (0, 0) and r.step(5.8, 560, True) == (0, 0)
+    assert r.phase == 'SLOW'
     print('Delivery geometry and completion checks passed.')
 
 

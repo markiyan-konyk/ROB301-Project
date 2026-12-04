@@ -36,8 +36,8 @@ def main(args=None):
     node = BeliefPlot()
     try:
         fig, ax = plt.subplots(figsize=(8, 4))
-        bars = ax.bar(range(2, 13), [0]*11)
-        ax.set(xticks=list(range(2, 13)), ylim=(0, 1), xlabel='Office', ylabel='Probability',
+        bars = ax.bar(range(1, 12), [0]*11)
+        ax.set(xticks=list(range(1, 12)), ylim=(0, 1), xlabel='Office', ylabel='Probability',
                title='Waiting for /belief')
         fig.tight_layout()
         plt.show(block=False)
@@ -50,7 +50,7 @@ def main(args=None):
                 for i, bar in enumerate(bars):
                     bar.set_height(node.belief[i])
                     bar.set_color('orange' if i == best else 'steelblue')
-                ax.set_title(f'Best guess: office {best+2} (p = {node.belief[best]:.2f})')
+                ax.set_title(f'Best guess: office {best+1} (p = {node.belief[best]:.2f})')
                 fig.canvas.draw_idle()
                 last = now
             plt.pause(.001)

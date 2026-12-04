@@ -270,6 +270,12 @@ MEASUREMENT_MODEL = {
 }
 
 
+# Blue and green read almost the same on our robot (8 RGB apart, both nearly grey): with this
+# model a blue or green reading means "blue or green", no evidence for either.
+BLUE_GREEN_SAME_MODEL = dict(MEASUREMENT_MODEL, blue=(0.40, 0.40, 0.05, 0.05),
+                             green=(0.40, 0.40, 0.05, 0.05))
+
+
 def predict(p, u):
     if u not in MOTION_MODEL:
         raise ValueError('Command must be -1, 0, or +1.')
@@ -283,23 +289,24 @@ def update(p, z, office_map, model=MEASUREMENT_MODEL):
 
 
 class BayesFilter:
-    def __init__(self, office_map):
+    def __init__(self, office_map, model=MEASUREMENT_MODEL):
         if len(office_map) != 11 or any(c not in COLORS for c in office_map):
-            raise ValueError('MAP must contain 11 office colours, offices 2..12.')
+            raise ValueError('MAP must contain 11 office colours, offices 1..11.')
         self.office_map = list(office_map)
+        self.model = model
         self.belief = [1/11]*11
         self.patches = 0
 
     def observe(self, measurement):
         if self.patches:
             self.belief = predict(self.belief, 1)
-        self.belief = update(self.belief, measurement, self.office_map)
+        self.belief = update(self.belief, measurement, self.office_map, self.model)
         self.patches += 1
         return self.belief
 
     def best(self):
         index = max(range(11), key=self.belief.__getitem__)
-        return index+2, self.belief[index]
+        return index+1, self.belief[index]
 
 
 def angle_error(target, current):
@@ -309,8 +316,8 @@ def angle_error(target, current):
 def validate_targets(targets):
     targets = list(targets)
     if len(targets) != 3 or len(set(targets)) != 3 or any(
-            not isinstance(n, int) or not 2 <= n <= 12 for n in targets):
-        raise ValueError('Provide three distinct target offices, each in 2..12.')
+            not isinstance(n, int) or not 1 <= n <= 11 for n in targets):
+        raise ValueError('Provide three distinct target offices, each in 1..11.')
     return targets
 
 
@@ -386,7 +393,7 @@ class Realign:
         self.rotate_timeout, self.slow_seconds, self.center = rotate_timeout, slow_seconds, center
         self.phase = None
         self.on_colour = False
-        self.colour_count = self.line_count = self.good = 0
+        self.colour_count = self.line_count = self.good = self.far = 0
         self.since = None
 
     def observe(self, is_tape, now):
@@ -401,7 +408,7 @@ class Realign:
             self.on_colour = True
         if self.on_colour and self.line_count >= self.line_frames and self.phase is None:
             self.on_colour = False
-            self.phase, self.since, self.good = 'STOP', now, 0
+            self.phase, self.since, self.good, self.far = 'STOP', now, 0, 0
             return True
         return False
 
@@ -415,7 +422,10 @@ class Realign:
             error = self.center - idx
             if new_reading:
                 self.good = self.good + 1 if abs(error) <= self.tolerance else 0
-            if self.good >= self.steady or now-self.since >= self.rotate_timeout:
+                self.far = self.far + 1 if abs(error) > self.max_error else 0
+            # aligned, timed out, or only a far-off bright spot (a patch, not the tape): stop turning
+            if (self.good >= self.steady or self.far >= self.steady
+                    or now-self.since >= self.rotate_timeout):
                 self.phase, self.since = 'SLOW', now
                 return 0.0, 0.0
             if abs(error) <= self.tolerance or abs(error) > self.max_error:
