@@ -41,11 +41,13 @@ PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 REALIGN_LINE_FRAMES = 3      # tape-colour frames after a colour that start the realignment
 REALIGN_STOP_SECONDS = 0.3   # standing still first
 REALIGN_MAX_ERROR = 120      # [px] a reading further off is a bright spot on a patch: not used
-REALIGN_FRACTION = 0.5       # turn only this share of the angle to the tape (lab: full turns overshot)
-REALIGN_MAX_ANGLE = 0.15     # [rad] (~9 deg) largest turn on the spot; 0 = no turn at all
+REALIGN_FRACTION = 0.25      # turn only this share of the angle to the tape (lab: 0.5 still overshot)
+REALIGN_MAX_ANGLE = 0.06     # [rad] (~3.5 deg) largest turn on the spot; 0 = no turn at all
 REALIGN_TURN_RATE = 0.2      # [rad/s] turning speed on the spot
 SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
 SLOW_SECONDS = 1.5           # creeping time, then SPEED again
+NO_TURN_SLOW_SPEED = 0.02    # with --no-turn: no turn on the spot, creep this slowly instead
+NO_TURN_SLOW_SECONDS = 2.0   # ...for this long (4 cm), steering gently onto the tape
 SLOW_MAX_TURN = 0.3          # [rad/s] gentle steering while creeping (no swing into the next colour)
 PATCH_ANCHOR = True          # ON a colour, steer only on a bright spot within PATCH_LINE_MAX_JUMP
                              # of where it was when the robot got onto the colour (lab: on green the
@@ -339,7 +341,12 @@ class MailRobot(Localizer):
 def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('targets', nargs=3, type=int, metavar='OFFICE')
+    parser.add_argument('--no-turn', action='store_true',
+                        help='after a colour: stop, no turn, creep very slowly onto the tape')
     options = parser.parse_args(remove_ros_args(args=args)[1:])
+    if options.no_turn:
+        global REALIGN_MAX_ANGLE, SLOW_SPEED, SLOW_SECONDS
+        REALIGN_MAX_ANGLE, SLOW_SPEED, SLOW_SECONDS = 0.0, NO_TURN_SLOW_SPEED, NO_TURN_SLOW_SECONDS
     try:
         validate_targets(options.targets)
     except ValueError as exc:
