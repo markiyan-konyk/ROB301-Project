@@ -12,7 +12,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import (BLUE_GREEN_SAME_MODEL, MEASUREMENT_MODEL, PID, LineGuard, Realign, Route, calibration_warnings, classify, confirmed_line, load_colors,
+from .logic import (angle_error, BLUE_GREEN_SAME_MODEL, MEASUREMENT_MODEL, PID, LineGuard, Realign, Route, calibration_warnings, classify, confirmed_line, load_colors,
                     sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets)
 
 # ---- Tunable constants (Remote PC) ----
@@ -47,6 +47,8 @@ REALIGN_TURN_RATE = 0.2      # [rad/s] turning speed on the spot
 SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
 SLOW_SECONDS = 1.5           # creeping time, then SPEED again
 SLOW_MAX_TURN = 0.3          # [rad/s] gentle steering while creeping (no swing into the next colour)
+CROSS_KP = 1.5               # [rad/s per rad] heading hold (odometry) while ON a colour: no
+CROSS_MAX_TURN = 0.2         # steering on /line_idx there (lab: it drifted right across green)
 HOLD_MAX_TURN = 0.2          # [rad/s] largest held turn while a patch is in view (a held right
                              # correction turned the robot right across a whole patch)
 BLUE_GREEN_SAME = True       # blue/green readings count as "blue or green" in the Bayes filter
@@ -92,6 +94,7 @@ class Localizer(Node):
         self.realign = Realign(DEBOUNCE, REALIGN_LINE_FRAMES, REALIGN_STOP_SECONDS, REALIGN_MAX_ERROR,
                                fraction=REALIGN_FRACTION, max_angle=REALIGN_MAX_ANGLE,
                                turn_rate=REALIGN_TURN_RATE, slow_seconds=SLOW_SECONDS, center=CENTER)
+        self.cross_yaw = None      # heading held while crossing a colour (MailRobot)
         self.raw_idx = CENTER      # latest /line_idx, unfiltered (used while turning on the spot)
         self.new_raw = False
         self.last_tick = time.monotonic()
@@ -196,7 +199,16 @@ class Localizer(Node):
             return
         slow = self.realign.phase == 'SLOW'
         self.realign.step(now, self.raw_idx, self.new_raw)
-        if self.line_ok:
+        # ON a confirmed colour (not just seen ahead): no tape under the camera, /line_idx is a
+        # bright spot on the patch that slowly wanders. Drive straight until the tape is back.
+        crossing = self.route.state == 'ON_PATCH' and self.realign.on_colour
+        if not crossing:
+            self.cross_yaw = None
+        if crossing:
+            turn = self.cross_turn()
+            self.pid.reset()
+            self.was_holding = True
+        elif self.line_ok:
             if self.was_holding:
                 self.pid.previous = None   # no derivative kick from the readings we skipped
             self.was_holding = False
@@ -217,6 +229,9 @@ class Localizer(Node):
         # Slow down in turns so the robot can make the corners without losing the tape
         speed = (SLOW_SPEED if slow else SPEED) * (1.0 - TURN_SLOWDOWN * abs(turn) / MAX_TURN)
         self.publish_velocity(speed, turn)
+
+    def cross_turn(self):
+        return 0.0                     # no odometry here: wheels straight
 
     def stop(self):
         for _ in range(5):
@@ -253,6 +268,13 @@ class MailRobot(Localizer):
         yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
         self.pose = (p.x, p.y, yaw)
         self.odom_time = time.monotonic()
+
+    def cross_turn(self):
+        if self.cross_yaw is None:     # heading when the robot got onto the colour
+            self.cross_yaw = self.pose[2]
+            self.get_logger().info('On a colour: driving straight (odometry heading) until the tape')
+        turn = CROSS_KP * angle_error(self.cross_yaw, self.pose[2])
+        return max(-CROSS_MAX_TURN, min(CROSS_MAX_TURN, turn))
 
     def odom_fresh(self, now):
         return self.pose is not None and self.odom_time is not None and 0 <= now-self.odom_time <= STALE_SECONDS
