@@ -316,11 +316,11 @@ def validate_targets(targets):
 
 class Delivery:
     """ROS-free odometry-guided delivery; caller gates fresh sensors every tick."""
-    def __init__(self, targets, center_dist=.1, speed=.05,
+    def __init__(self, targets, threshold=.7, center_dist=.1, speed=.05,
                  angular_speed=.4, yaw_tolerance=.04, pause_seconds=2.0):
         self.remaining = validate_targets(targets)
         self.delivered = []
-        self.center_dist = center_dist
+        self.threshold, self.center_dist = threshold, center_dist
         self.speed, self.angular_speed = speed, angular_speed
         self.yaw_tolerance, self.pause_seconds = yaw_tolerance, pause_seconds
         self.phase = 'FOLLOW'
@@ -328,9 +328,8 @@ class Delivery:
         self.origin = None
         self.pause_start = None
 
-    def consider(self, office, pose):
-        """The caller supplies the most probable office; no confidence cutoff."""
-        if self.phase != 'FOLLOW' or office not in self.remaining:
+    def consider(self, office, probability, pose):
+        if self.phase != 'FOLLOW' or probability < self.threshold or office not in self.remaining:
             return False
         self.target, self.origin = office, pose
         self.phase = 'CENTER'
@@ -363,141 +362,3 @@ class Delivery:
                 self.phase = 'TURN_BACK'
             return 0.0, 0.0
         return 0.0, 0.0
-
-
-def _edge_median(values):
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    return (ordered[middle] + ordered[~middle]) / 2
-
-
-def _fit_patch_edge(points, min_span, max_residual, min_points, min_inliers,
-                    max_slope):
-    """Theil-Sen seed, residual trimming, then least squares (pixel coordinates)."""
-    if len(points) < min_points or points[-1][0] - points[0][0] < min_span:
-        return None
-    slopes = [(y2-y1)/(x2-x1) for i, (x1, y1) in enumerate(points)
-              for x2, y2 in points[i+1:] if x2-x1 >= min_span/2]
-    if not slopes:
-        return None
-    slope = _edge_median(slopes)
-    intercept = _edge_median([y-slope*x for x, y in points])
-    good = [(x, y) for x, y in points
-            if abs(y-slope*x-intercept) <= max_residual]
-    if (len(good) < max(min_points, min_inliers*len(points)) or
-            good[-1][0]-good[0][0] < min_span):
-        return None
-    mx = sum(x for x, y in good)/len(good)
-    my = sum(y for x, y in good)/len(good)
-    slope = sum((x-mx)*(y-my) for x, y in good)/sum((x-mx)**2 for x, y in good)
-    rms = math.sqrt(sum((y-my-slope*(x-mx))**2 for x, y in good)/len(good))
-    if abs(slope) > max_slope or rms > max_residual:
-        return None
-    return math.atan(slope)
-
-
-def patch_edge_angle(data, width, height, step, encoding, patch_rgb, line_rgb,
-                     stride=8, min_span=.25, max_residual=1.5, *,
-                     min_points=6, min_projection=.5, min_cosine=.85,
-                     floor_tolerance=60.0, min_inliers=.8, max_slope=.75):
-    """Estimate the near/bottom patch edge; return image radians or None.
-
-    x points right and y down: positive means the edge descends to the right.
-    This is NOT world yaw; an upright camera is assumed. A horizontal edge is
-    the visual alignment target, not proof of physical perpendicularity.
-    No ROS types are needed: data is a contiguous byte buffer, step is bytes
-    per row (including padding). Only rgb8/bgr8/rgba8/bgra8 are supported.
-
-    Segment on a stride-pixel grid using the ray from floor (line_rgb) to
-    patch_rgb: projection has no upper limit, allowing saturated pixels when
-    calibrated means contain floor. Keep the largest 8-connected component.
-    Extract its bottommost transition in each column, refine at pixel
-    resolution, and require two floor samples below it. Cropped components
-    are rejected. Tape can split a patch; only the dominant piece is used.
-
-    min_span is a fraction of image width; max_residual is vertical pixels.
-    min_points counts edge columns; min_projection is reference-ray length,
-    min_cosine limits colour direction error, floor_tolerance is RGB distance.
-    min_inliers limits outliers; max_slope rejects steep side-like edges.
-    Small, occluded, ambiguous or strongly tilted patches may return None.
-    """
-    channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}
-    try:
-        if encoding not in channels:
-            return None
-        bpp = channels[encoding]
-        if (any(type(v) is not int or v <= 0 for v in
-                (width, height, step, stride, min_points)) or min_points < 3 or
-                step < width*bpp or not valid_rgb(patch_rgb) or not valid_rgb(line_rgb)):
-            return None
-        if (not all(math.isfinite(v) for v in
-                    (min_span, max_residual, min_projection, min_cosine,
-                     floor_tolerance, min_inliers, max_slope)) or
-                not 0 < min_span <= 1 or max_residual <= 0 or min_projection <= 0 or
-                not 0 < min_cosine <= 1 or floor_tolerance <= 0 or
-                not .5 < min_inliers <= 1 or max_slope <= 0):
-            return None
-        pixels = memoryview(data)
-        if pixels.itemsize != 1 or not pixels.c_contiguous:
-            return None
-        pixels = pixels.cast('B')
-        if len(pixels) != step*height:
-            return None
-        direction = [p-f for p, f in zip(patch_rgb, line_rgb)]
-        norm2 = sum(v*v for v in direction)
-        if norm2 < 1:
-            return None
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-    def kind(x, y):
-        offset = y*step+x*bpp
-        rgb = pixels[offset:offset+3]
-        if encoding.startswith('bgr'):
-            rgb = rgb[::-1]
-        delta = [v-f for v, f in zip(rgb, line_rgb)]
-        length2 = sum(v*v for v in delta)
-        dot = sum(a*b for a, b in zip(delta, direction))
-        if dot >= min_projection*norm2 and dot*dot >= min_cosine**2*norm2*length2:
-            return 1
-        return 0 if length2 <= floor_tolerance**2 else -1
-
-    xs = list(range(0, width, stride))
-    ys = list(range(0, height, stride))
-    mask = {(i, j) for j, y in enumerate(ys) for i, x in enumerate(xs)
-            if kind(x, y) == 1}
-    largest = set()
-    while mask:
-        seed = min(mask)
-        mask.remove(seed)
-        component, pending = {seed}, [seed]
-        while pending:
-            i, j = pending.pop()
-            for di, dj in ((-1, -1), (0, -1), (1, -1), (-1, 0),
-                           (1, 0), (-1, 1), (0, 1), (1, 1)):
-                neighbor = (i+di, j+dj)
-                if neighbor in mask:
-                    mask.remove(neighbor)
-                    component.add(neighbor)
-                    pending.append(neighbor)
-        if len(component) > len(largest):
-            largest = component
-    if not largest or any(j == len(ys)-1 for i, j in largest):
-        return None
-    bottoms = {}
-    for i, j in largest:
-        bottoms[i] = max(j, bottoms.get(i, -1))
-    points = []
-    for i, j in sorted(bottoms.items()):
-        # Two patch rows prevent isolated dots/thin streaks becoming an edge.
-        if (i, j-1) not in largest:
-            continue
-        x, y = xs[i], ys[j]
-        while y+1 < height and kind(x, y+1) == 1:
-            y += 1
-        if y+2*stride >= height:
-            continue
-        if kind(x, y+stride) == 0 and kind(x, y+2*stride) == 0:
-            points.append((x, y+.5))
-    return _fit_patch_edge(points, min_span*width, max_residual, min_points,
-                           min_inliers, max_slope)
