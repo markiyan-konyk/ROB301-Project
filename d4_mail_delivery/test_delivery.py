@@ -19,12 +19,11 @@ def main():
     assert abs(angle_error(-math.pi+.1, math.pi-.1)-.2) < 1e-10
     delivery = Delivery([3, 7, 10])
     pose = (0, 0, math.radians(170))  # Left turn crosses the +/-pi boundary.
-    assert not delivery.consider(3, .69, pose)
-    assert not delivery.consider(5, .99, pose)
+    assert not delivery.consider(5, pose)
     now = 0.0
     for index, office in enumerate([7, 3, 10]):
-        assert delivery.consider(office, .7, pose)
-        assert not delivery.consider(office, .99, pose)
+        assert delivery.consider(office, pose)
+        assert not delivery.consider(office, pose)
         start_yaw = pose[2]
         pause_ticks = 0
         phases = set()
@@ -48,11 +47,11 @@ def main():
         assert delivery.delivered[-1] == office
         if index < 2:
             assert delivery.phase == 'FOLLOW'  # straight back to line following (lab fix)
-            assert not delivery.consider(office, .99, pose)
+            assert not delivery.consider(office, pose)
         else:
             assert delivery.phase == 'DONE'
             assert delivery.step(pose, now) == (0, 0)
-            assert not delivery.consider(3, 1, pose)
+            assert not delivery.consider(3, pose)
     assert delivery.remaining == []
     print('Delivery geometry and completion checks passed.')
 

@@ -10,10 +10,12 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Image
 from std_msgs.msg import Float64MultiArray, UInt32
 
 from .logic import (PID, LineGuard, Route, calibration_warnings, classify, confirmed_line, load_colors,
-                    sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets)
+                    sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets,
+                    angle_error, patch_edge_angle)
 
 # ---- Tunable constants (Remote PC) ----
 SPEED = 0.05           # forward speed on straight tape [m/s]
@@ -38,11 +40,24 @@ LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a
 # at 25: half-visible patches land near yellow and would count as extra offices.
 PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
 CONFIDENT_P = 0.8
-DELIVER_P = 0.7
-PATCH_CENTER_DIST = 0.10  # metres forward after a confident patch observation
+PATCH_CENTER_DIST = 0.10  # metres forward when the most probable office is a target
 ANGULAR_SPEED = 0.4     # rad/s during delivery turns
 YAW_TOLERANCE = 0.04    # radians
 DELIVERY_PAUSE = 2.0    # seconds facing the office
+ALIGN_ENABLED = True   # square up at EVERY patch, before driving through/delivering
+ALIGN_IMAGE_TOPIC = '/image_raw'  # existing camera driver; no second driver needed
+ALIGN_GAIN = -1.2       # image edge slopes down to the right -> turn right (upright camera)
+ALIGN_MAX_TURN = 0.15   # rad/s; small in-place corrections only
+ALIGN_MAX_YAW = math.radians(15)  # maximum correction from the approach heading
+ALIGN_EDGE_TOLERANCE = math.radians(2)  # image angle, NOT a calibrated world yaw
+ALIGN_EDGE_LEVEL = 0.0  # level image edge; adjust only for a known camera roll
+ALIGN_FRAMES = 3       # distinct consecutive images showing a level edge
+ALIGN_TIMEOUT = 3.0    # seconds to try; on failure restore the approach heading
+ALIGN_RESTORE_TIMEOUT = 4.0  # stop if the original heading cannot be recovered
+ALIGN_IMAGE_STALE = 0.4  # seconds; never keep turning on an old edge estimate
+ALIGN_STRIDE = 8       # downsample pixels for the edge fit
+ALIGN_MIN_SPAN = 0.25  # edge must span this fraction of image width
+ALIGN_MAX_RESIDUAL = 1.5  # maximum edge-fit error in original image pixels
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
 CONTROL_HZ = 20.0
 STALE_SECONDS = 1.0
@@ -184,15 +199,25 @@ class Localizer(Node):
 class MailRobot(Localizer):
     def __init__(self, targets):
         super().__init__(node_name='mail_robot')
-        self.delivery = Delivery(targets, DELIVER_P, PATCH_CENTER_DIST, SPEED,
+        self.delivery = Delivery(targets, PATCH_CENTER_DIST, SPEED,
                                  ANGULAR_SPEED, YAW_TOLERANCE, DELIVERY_PAUSE)
         self.pose = None
         self.odom_time = None
+        self.alignment_phase = None
+        self.alignment_started = None
+        self.alignment_capture_start = None
+        self.alignment_steering = None
+        self.alignment_yaw = None
+        self.alignment_rgb = None
+        self.edge_angle = self.edge_time = None
+        self.edge_frames = 0
+        self.image_stamp = None
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
+        self.create_subscription(Image, ALIGN_IMAGE_TOPIC, self.on_image, qos_profile_sensor_data)
         self.get_logger().info(f'Target offices: {self.delivery.remaining}; also waiting for /odom.')
 
     def on_line(self, msg):
-        if self.delivery.phase == 'FOLLOW':
+        if self.delivery.phase == 'FOLLOW' and self.alignment_phase is None:
             super().on_line(msg)
         elif 0 <= msg.data <= 639:
             # Delivering: turning on the spot sweeps the tape across the image. Keep the topic
@@ -222,7 +247,7 @@ class MailRobot(Localizer):
             self.rgb_time = now
             self.route.reset_pending()
             return
-        if self.delivery.phase == 'FOLLOW':
+        if self.delivery.phase == 'FOLLOW' and self.alignment_phase is None:
             super().on_rgb(msg)
             return
         # Delivering: ignore the changing camera views while turning. The patch is already
@@ -232,21 +257,117 @@ class MailRobot(Localizer):
 
     def on_measurement(self, measurement):
         super().on_measurement(measurement)
+        if ALIGN_ENABLED and self.odom_fresh(time.monotonic()):
+            self.alignment_rgb = self.means[measurement]
+            self.alignment_yaw = self.pose[2]
+            self.alignment_started = time.monotonic()
+            self.alignment_capture_start = self.get_clock().now().nanoseconds
+            self.alignment_steering = (self.guard, self.line_idx, self.line_ok,
+                                      self.held_turn, self.was_holding)
+            self.alignment_phase = 'ALIGN'
+            self.edge_angle = self.edge_time = None
+            self.edge_frames = 0
+            self.route.reset_pending()
+            self.pid.reset()
+            self.publish_velocity()
+            self.get_logger().info('Office detected: squaring up with its bottom edge before crossing.')
+            return
+        self.start_delivery()
+
+    def start_delivery(self):
         office, probability = self.bayes.best()
-        if self.odom_fresh(time.monotonic()) and self.delivery.consider(office, probability, self.pose):
+        if self.odom_fresh(time.monotonic()) and self.delivery.consider(office, self.pose):
             self.route.reset_pending()
             self.pid.reset()
             self.publish_velocity()
             self.get_logger().info(f'Delivery approach: office {office}, p={probability:.2f}')
         elif office in self.delivery.remaining:
-            if probability < DELIVER_P:
-                why = f'not sure enough yet (p = {probability:.2f} < {DELIVER_P})'
-            elif not self.odom_fresh(time.monotonic()):
+            if not self.odom_fresh(time.monotonic()):
                 why = 'no fresh /odom (bringup?)'
             else:
                 why = f'delivery busy ({self.delivery.phase})'
             self.get_logger().info(f'NOT delivering to target office {office}: {why}. '
                                    'It will deliver there on the next lap.')
+
+    def on_image(self, msg):
+        # Do not count a repeated image as another confirming frame. Ignore out-of-order frames.
+        stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
+        capture_ns = stamp[0]*1_000_000_000+stamp[1]
+        age = (self.get_clock().now().nanoseconds-capture_ns)/1e9
+        if (not 0 <= age <= ALIGN_IMAGE_STALE or
+                (self.alignment_phase == 'ALIGN' and capture_ns < self.alignment_capture_start)):
+            self.edge_angle = self.edge_time = None
+            self.edge_frames = 0
+            return
+        if self.image_stamp is not None and stamp <= self.image_stamp:
+            return
+        self.image_stamp = stamp
+        if self.alignment_phase != 'ALIGN':
+            return
+        now = time.monotonic()
+        if self.edge_time is None or now-self.edge_time > ALIGN_IMAGE_STALE:
+            self.edge_frames = 0
+        self.edge_angle = patch_edge_angle(
+            msg.data, msg.width, msg.height, msg.step, msg.encoding,
+            self.alignment_rgb, self.means['line'], stride=ALIGN_STRIDE,
+            min_span=ALIGN_MIN_SPAN, max_residual=ALIGN_MAX_RESIDUAL)
+        self.edge_time = now-age  # freshness expires from capture, not callback arrival
+        if self.edge_angle is not None and abs(self.edge_angle-ALIGN_EDGE_LEVEL) <= ALIGN_EDGE_TOLERANCE:
+            self.edge_frames += 1
+        else:
+            self.edge_frames = 0
+
+    def finish_alignment(self, aligned):
+        self.alignment_phase = None
+        if aligned:
+            # Camera readings while turning must not become the new tape steering reference.
+            self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
+            self.line_idx, self.line_ok = CENTER, False
+            self.held_turn, self.was_holding = 0.0, True
+        else:
+            # At the restored heading, retain the curve-following steering we arrived with.
+            (self.guard, self.line_idx, self.line_ok,
+             self.held_turn, self.was_holding) = self.alignment_steering
+        self.pid.reset()
+        self.route.reset_pending()
+        self.publish_velocity()
+        if aligned:
+            self.get_logger().info('Patch edge aligned; continuing from the squared-up heading.')
+        else:
+            self.get_logger().warning('Patch alignment skipped; original approach heading restored.')
+        # Bayes was updated exactly once, before alignment. Target turns use the NEW heading.
+        self.start_delivery()
+
+    def align_control(self, now):
+        if self.alignment_phase == 'ALIGN':
+            fresh = self.edge_time is not None and 0 <= now-self.edge_time <= ALIGN_IMAGE_STALE
+            if abs(angle_error(self.pose[2], self.alignment_yaw)) >= ALIGN_MAX_YAW:
+                reason = 'correction limit reached'
+            elif now-self.alignment_started >= ALIGN_TIMEOUT:
+                reason = 'edge unavailable or alignment timed out'
+            else:
+                if fresh and self.edge_frames >= ALIGN_FRAMES:
+                    self.finish_alignment(True)
+                    return
+                turn = 0.0
+                if fresh and self.edge_angle is not None:
+                    error = self.edge_angle-ALIGN_EDGE_LEVEL
+                    if abs(error) > ALIGN_EDGE_TOLERANCE:
+                        turn = max(-ALIGN_MAX_TURN, min(ALIGN_MAX_TURN, ALIGN_GAIN*error))
+                self.publish_velocity(0.0, turn)
+                return
+            self.get_logger().warning(f'Patch alignment: {reason}; returning to approach heading.')
+            self.alignment_phase = 'RESTORE'
+            self.alignment_started = now
+        error = angle_error(self.alignment_yaw, self.pose[2])
+        if abs(error) <= YAW_TOLERANCE:
+            self.finish_alignment(False)
+        elif now-self.alignment_started >= ALIGN_RESTORE_TIMEOUT:
+            self.publish_velocity()
+            self.finished = True
+            self.get_logger().warning('STOPPED: could not restore approach heading after alignment. Restart after checking robot.')
+        else:
+            self.publish_velocity(0.0, math.copysign(ALIGN_MAX_TURN, error))
 
     def control(self):
         now = time.monotonic()
@@ -258,10 +379,16 @@ class MailRobot(Localizer):
             self.publish_velocity()
             self.route.reset_pending()
             self.pid.reset()
+            self.edge_angle = self.edge_time = None
+            self.edge_frames = 0
             self.last_tick = now
             if now-self.last_warning >= WARNING_INTERVAL:
                 self.get_logger().warning('STOPPED: waiting for fresh /line_idx, /mean_img_rgb AND /odom.')
                 self.last_warning = now
+            return
+        if self.alignment_phase is not None:
+            self.align_control(now)
+            self.last_tick = now
             return
         if self.delivery.phase == 'FOLLOW':
             super().control()

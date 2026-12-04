@@ -1,7 +1,8 @@
 # Deliverable 4: mail delivery
 
 From an unknown starting patch, localize and deliver to three distinct requested
-offices. At each confident target, drive forward 0.10 m using odometry, stop,
+offices. At every detected office, try to square up with its near/bottom edge.
+If the best-guess office is an undelivered target, drive forward 0.10 m using odometry, stop,
 turn left 90 degrees, pause 2 seconds, turn back, and resume. After delivery
 three, keep publishing zero velocity until Ctrl+C. Targets are visited in
 encounter order, not the order entered.
@@ -101,14 +102,46 @@ The plot highlights the best office and exits quietly on a headless Linux sessio
 
 ## Delivery behavior
 
-After a patch update, deliver only if the most probable office is an undelivered
-target and its probability is at least `DELIVER_P` (0.7). If uncertain, continue
-around the loop and try on a later pass. This threshold is separate from the 0.8
-terminal `CONFIDENT` label. Each target is delivered once.
+At **every detected patch**, including non-target offices, stop forward motion
+and try to make the patch's near/bottom edge horizontal in the camera image.
+This aims the robot straight into the patch before crossing. The existing
+colour classifier, patch counting and Bayes update are unchanged. Alignment
+runs once per detected office, not repeatedly while still viewing that patch.
 
-`PATCH_CENTER_DIST` is measured from the odometry position when delivery begins.
-The turn uses wrap-safe yaw error relative to the original heading; returning
-uses that same heading. Camera views during centering/turning/pausing do not count
+The node reads `/image_raw` from the existing Pi camera driver on the Remote PC;
+do not launch another driver. It uses the calibrated patch and floor references
+only to find a broad patch boundary in the image, then fits the bottom edge.
+It accepts `rgb8`, `bgr8`, `rgba8`, or `bgra8` images. An edge cut off by the image
+bottom, too narrow, too noisy, or without visible floor beneath it is rejected.
+Neither the colour-average topic nor `/line_idx` alone provides this edge angle.
+
+Corrections are in place, at most 0.15 rad/s and 15 degrees from the approach
+heading. Three consecutive images must show the edge within 2 image degrees of
+level. No fresh usable edge means no alignment rotation. After 3 seconds without
+success, restore the original approach heading and continue without alignment.
+If restoration itself fails for 4 seconds, stop and log the problem. Thus a missing
+image topic or invisible edge adds a brief pause rather than an arbitrary turn.
+Fallback also restores the previous tape steering, including the turn needed on curves.
+On the starting patch, the near edge may already be behind the camera and unavailable.
+
+This is approximate visual alignment: the camera must be mounted upright, looking
+forward/down at a flat floor. Image angle is not calibrated world yaw. Validate the
+correction direction and camera mounting on the robot. If correction makes the edge
+more tilted, stop and flip `ALIGN_GAIN`; `ALIGN_ENABLED = False` disables this step.
+The raw image subscription also adds Wi-Fi traffic; check that the existing input
+topics remain fresh on the lab network.
+
+After a patch update, deliver if the most probable office across **all 11 offices**
+is an undelivered target, regardless of its probability. There is no minimum
+confidence requirement. Exact ties use the lowest office number, as in the existing
+best-guess display. The 0.8 terminal `CONFIDENT` label is informational only.
+Each target is delivered once. A low-confidence best guess can therefore trigger
+delivery, including on the starting patch.
+
+`PATCH_CENTER_DIST` is measured from the odometry position after alignment finishes.
+A successful alignment sets the new approach heading for the 90-degree delivery
+turn and return. Non-target offices resume tape following after alignment, so
+the robot can still follow curves. Camera views during alignment/centering/turning/pausing do not count
 as new offices. After returning, line following resumes at once (an earlier version drove
 straight until a clean line gap was seen, and drove off the tape when the office was on a
 curve: lab-observed). The patch was already measured, so it is not counted twice. If a target
@@ -165,6 +198,7 @@ map, office counting, or measurement model is wrong.
    the best guess against the true office. This is a demo objective, not a guarantee
    with the default model or ambiguous colour readings.
 5. Show all three delivery turns and the final stopped summary.
+   At non-target offices, also check the brief square-up attempt before it continues.
 
 ## Tuning
 
@@ -183,7 +217,13 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
 | `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps; long settings can miss short patches/gaps |
 | `CONFIDENT_P` | 0.8 | Terminal confidence label |
-| `DELIVER_P` | 0.7 | Minimum probability for delivery |
+| `ALIGN_ENABLED`, `ALIGN_IMAGE_TOPIC` | `True`, `/image_raw` | Try alignment at every office using the existing camera |
+| `ALIGN_GAIN`, `ALIGN_MAX_TURN` | -1.2, 0.15 rad/s | Small edge-angle corrections; verify direction on the robot |
+| `ALIGN_MAX_YAW`, `ALIGN_TIMEOUT` | 15 degrees, 3 s | Limit each attempt; restore original heading on failure |
+| `ALIGN_EDGE_TOLERANCE`, `ALIGN_FRAMES` | 2 image degrees, 3 | Consecutive level-edge images before proceeding |
+| `ALIGN_EDGE_LEVEL` | 0 rad | Image level target; assumes upright camera |
+| `ALIGN_IMAGE_STALE`, `ALIGN_RESTORE_TIMEOUT` | 0.4 s, 4 s | Stop correcting on stale images; bound heading restoration |
+| `ALIGN_STRIDE`, `ALIGN_MIN_SPAN`, `ALIGN_MAX_RESIDUAL` | 8 px, 0.25 image width, 1.5 px | Image sampling and edge-fit quality limits |
 | `PATCH_CENTER_DIST` | 0.10 m | Approach distance; adjust if before/after patch center |
 | `ANGULAR_SPEED`, `YAW_TOLERANCE` | 0.4 rad/s, 0.04 rad | Delivery turn control |
 | `DELIVERY_PAUSE` | 2 s | Pause facing the office |
@@ -196,7 +236,7 @@ In a new **[PC]** terminal:
 2. `ros2 topic hz /line_idx` and `ros2 topic hz /mean_img_rgb`: both must show
    a rate. Also check `ros2 topic hz /odom`.
 3. `ros2 topic echo /cmd_vel --once`: examine the stamped linear/angular command.
-   Zero may mean waiting for sensors, completion or a delivery pause.
+   Zero may mean waiting for sensors, patch alignment, completion or a delivery pause.
    Nonzero commands with no movement indicate a bringup/network issue.
 
 - Topics missing on the PC: rerun setup network step 3; the machines must list
@@ -206,6 +246,11 @@ In a new **[PC]** terminal:
 - Offices counted twice: inspect unknown versus confirmed line readings and test
   the D2 confirmation timings. Do not compensate by changing the map.
 - No plot: check `/belief`; headless sessions intentionally have no window.
+- Alignment always skipped: **[PC]** `ros2 topic hz /image_raw`; check the patch's
+  near edge and floor beneath it are visible, image encoding is supported, and
+  camera is upright. Existing colour identification can work even with no visible edge.
+  Capture timestamps must be recent: check the Pi and PC clocks agree if images
+  arrive but alignment is always skipped. Old or future-dated images are rejected.
 - Package missing on Pi: inspect the Pi's ROS environment; setup step 4 checks
   bringup, camera, v4l2_camera, model and lidar variables through its normal shell.
 
@@ -218,14 +263,22 @@ python3 d4_mail_delivery/test_logic.py
 python3 d4_mail_delivery/test_bayes.py
 python3 d4_mail_delivery/test_node.py
 python3 d4_mail_delivery/test_delivery.py
+python3 d4_mail_delivery/test_alignment.py
 ```
 
 Checks cover copied D2 logic, D1 table math, office wraparound, D2 patch/line switching,
 one measurement per office, all starting offices with synthetic clean observations,
-and callback stopping behavior with ROS stubs. Delivery tests also simulate yaw wraparound, all three targets, and completion. Python files are compiled and shell scripts syntax-checked locally.
+and callback stopping behavior with ROS stubs. Delivery tests also simulate yaw wraparound, all three targets, and completion.
+Alignment tests cover synthetic tilted edges, colour-channel layouts, padding,
+unusable/cropped edges, both target and non-target offices, duplicate/stale frames,
+missing images, correction limits, restoration, and no duplicate office updates.
+Python files are compiled and shell scripts syntax-checked locally.
 ROS stubs do not test ROS transport. SSH/colcon/terminal launching, live plot GUI,
 real colour confusion, missed/double patch detection, steering, stale-topic and
 Ctrl+C stopping still require lab hardware. Also verify odometry freshness, approach distance, turn directions, tape reacquisition, and all three delivery stops.
+The new edge alignment has only been tested with synthetic images and ROS stubs;
+real patch images, camera mounting, alignment gain/sign and raw-image network load
+must be checked on the robot before relying on it in the demo.
 
 Each deliverable includes its own camera package and helper copies, with no
 cross-folder imports. Future D2 fixes must be copied into these folders and the
