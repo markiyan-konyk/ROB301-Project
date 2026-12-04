@@ -303,7 +303,22 @@ class BayesFilter:
 
 
 def angle_error(target, current):
+    """Wrap-safe target - current, in (-pi, pi]."""
     return math.atan2(math.sin(target-current), math.cos(target-current))
+
+
+def heading_turn(target_yaw, yaw, gain, limit):
+    """Turn rate that keeps the robot on target_yaw: P control on the yaw error, clamped."""
+    return max(-limit, min(limit, gain*angle_error(target_yaw, yaw)))
+
+
+def rotate_turn(target_yaw, yaw, max_speed, min_speed, gain):
+    """Turn rate for rotating on the spot: proportional, but never slower than min_speed.
+
+    Slowing down near the target stops the overshoot/oscillation a constant-speed turn gets
+    from /odom latency (it could swing past the 0.04 rad tolerance both ways and never finish)."""
+    error = angle_error(target_yaw, yaw)
+    return math.copysign(max(min_speed, min(max_speed, gain*abs(error))), error)
 
 
 def validate_targets(targets):
@@ -315,20 +330,30 @@ def validate_targets(targets):
 
 
 class Delivery:
-    """ROS-free odometry-guided delivery; caller gates fresh sensors every tick."""
-    def __init__(self, targets, threshold=.7, center_dist=.1, speed=.05,
-                 angular_speed=.4, yaw_tolerance=.04, pause_seconds=2.0):
+    """ROS-free delivery manoeuvre; the caller gates fresh sensors every tick.
+
+    FOLLOW (not delivering) -> CENTER (drive center_dist straight on, holding the heading)
+    -> TURN_LEFT (+90 deg) -> PAUSE -> TURN_BACK (to the original heading) -> FOLLOW,
+    or DONE after the last target."""
+
+    def __init__(self, targets, threshold=.7, center_dist=.1, speed=.05, angular_speed=.4,
+                 yaw_tolerance=.04, pause_seconds=2.0, min_angular_speed=.15, turn_gain=1.0,
+                 turn_timeout=10.0, heading_gain=1.0, heading_max_turn=.3):
         self.remaining = validate_targets(targets)
         self.delivered = []
-        self.threshold, self.center_dist = threshold, center_dist
-        self.speed, self.angular_speed = speed, angular_speed
+        self.threshold, self.center_dist, self.speed = threshold, center_dist, speed
+        self.angular_speed, self.min_angular_speed = angular_speed, min_angular_speed
+        self.turn_gain, self.turn_timeout = turn_gain, turn_timeout
         self.yaw_tolerance, self.pause_seconds = yaw_tolerance, pause_seconds
+        self.heading_gain, self.heading_max_turn = heading_gain, heading_max_turn
         self.phase = 'FOLLOW'
         self.target = None
-        self.origin = None
-        self.pause_start = None
+        self.origin = None       # (x, y, yaw) when the delivery started
+        self.phase_start = None
+        self.warning = None      # set when a turn timed out; the node logs and clears it
 
     def consider(self, office, probability, pose):
+        """Start a delivery if office is a remaining target and probability is high enough."""
         if self.phase != 'FOLLOW' or probability < self.threshold or office not in self.remaining:
             return False
         self.target, self.origin = office, pose
@@ -336,29 +361,32 @@ class Delivery:
         return True
 
     def step(self, pose, now):
+        """Return (speed, turn) for this tick."""
         x, y, yaw = pose
         if self.phase == 'CENTER':
             if math.hypot(x-self.origin[0], y-self.origin[1]) < self.center_dist:
-                return self.speed, 0.0
-            self.phase = 'TURN_LEFT'
+                return self.speed, heading_turn(self.origin[2], yaw, self.heading_gain,
+                                                self.heading_max_turn)
+            self.phase, self.phase_start = 'TURN_LEFT', now
             return 0.0, 0.0
         if self.phase in ('TURN_LEFT', 'TURN_BACK'):
-            target_yaw = self.origin[2] + (math.pi/2 if self.phase == 'TURN_LEFT' else 0)
-            error = angle_error(target_yaw, yaw)
-            if abs(error) > self.yaw_tolerance:
-                return 0.0, math.copysign(self.angular_speed, error)
+            target_yaw = self.origin[2] + (math.pi/2 if self.phase == 'TURN_LEFT' else 0.0)
+            timed_out = now-self.phase_start >= self.turn_timeout
+            if abs(angle_error(target_yaw, yaw)) > self.yaw_tolerance and not timed_out:
+                return 0.0, rotate_turn(target_yaw, yaw, self.angular_speed,
+                                        self.min_angular_speed, self.turn_gain)
+            if timed_out:
+                self.warning = (f'{self.phase} gave up after {self.turn_timeout:.0f} s, '
+                                f'{math.degrees(angle_error(target_yaw, yaw)):+.0f} deg off')
             if self.phase == 'TURN_LEFT':
-                self.phase, self.pause_start = 'PAUSE', now
+                self.phase, self.phase_start = 'PAUSE', now
             else:
                 self.remaining.remove(self.target)
                 self.delivered.append(self.target)
-                # Straight back to line following (lab: the blind straight EXIT phase drove off
-                # the tape when the office was on a curve and never came back). The patch
-                # was already measured, so it is not counted or delivered twice.
                 self.phase = 'FOLLOW' if self.remaining else 'DONE'
             return 0.0, 0.0
         if self.phase == 'PAUSE':
-            if now-self.pause_start >= self.pause_seconds:
-                self.phase = 'TURN_BACK'
+            if now-self.phase_start >= self.pause_seconds:
+                self.phase, self.phase_start = 'TURN_BACK', now
             return 0.0, 0.0
         return 0.0, 0.0

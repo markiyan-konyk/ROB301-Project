@@ -1,10 +1,15 @@
 # Deliverable 4: mail delivery
 
-From an unknown starting patch, localize and deliver to three distinct requested
+From an unknown starting office, localize and deliver to three distinct requested
 offices. At each confident target, drive forward 0.10 m using odometry, stop,
 turn left 90 degrees, pause 2 seconds, turn back, and resume. After delivery
 three, keep publishing zero velocity until Ctrl+C. Targets are visited in
 encounter order, not the order entered.
+
+**Start position:** on an office patch (PDF 4.2 and 4.4: "start at any office location";
+the TA picks a random starting office). Put it on the patch facing the driving direction
+(office numbers increasing, offices on its left). It also works if it is put on the tape
+just before an office: then the first measurement is the next office.
 
 ## Demo day checklist
 
@@ -87,12 +92,27 @@ patch causes an **update only**; each later detected patch causes one +1 predict
 and one update. `logic.py` contains the D1 Table 1 motion probabilities and Table 2
 measurement probabilities. These are course defaults, not measured robot accuracy.
 
-Patch/line switching is exactly D2's: when the robot **sees a colour** for at least
-4 frames over 0.5 s, that is one office and its measurement is the majority colour of
-those frames (taken right away, while the robot is still on the patch); when it **sees
-the tape** again for 1 s, it is ready for the next office. The starting patch is the
-first measurement. A short false glimpse is not an office, and a mixed/unknown colour
-is not the tape. The robot follows the tape the whole time.
+The node is in one of three modes, and every switch is logged:
+
+| Mode | Robot | Ends when |
+| --- | --- | --- |
+| `START` | stopped, reads 10 colour frames: the start office's colour, if it is on one | 10 frames read -> `CROSS` |
+| `CROSS` | on a patch: **straight on**, holding the `/odom` heading; `/line_idx` is ignored | the camera sees the tape colour for 1 s -> `LINE` |
+| `LINE` | D2's PID line following on `/line_idx` (unchanged) | a colour is seen for 4 frames over 0.5 s -> one office -> `CROSS` |
+
+Why `CROSS` ignores `/line_idx`: it is the brightest image column, and every patch is
+brighter than the floor (lab calibration: patches ~185, floor ~140). Once the tape ends at
+a patch, the brightest column is wherever the light hits the patch hardest, often far to
+one side, and steady. Steering on it is what made the robot turn hard right at colours.
+Worse, the old line guard could lock onto that spot: the real tape then looked like a
+"jump" and was ignored, while the robot kept turning (lab: after the first delivery it
+never followed the line or saw a colour again). `test_node.py` reproduces both on a
+simulated course and checks they are gone.
+
+Each office is counted once (D2's switching): its measurement is the majority colour of the
+frames up to the confirmation. A short false glimpse is not an office, and a mixed/unknown
+colour is not the tape. Safety: if the tape colour is still not seen 0.60 m after a patch
+(`CROSS_MAX_DIST`), it goes back to line following anyway and warns (recalibrate `line`).
 
 Every update prints all office probabilities with text bars and the best office;
 `CONFIDENT` means probability strictly above 0.8. `/belief` contains 11 values in
@@ -106,14 +126,15 @@ target and its probability is at least `DELIVER_P` (0.7). If uncertain, continue
 around the loop and try on a later pass. This threshold is separate from the 0.8
 terminal `CONFIDENT` label. Each target is delivered once.
 
-`PATCH_CENTER_DIST` is measured from the odometry position when delivery begins.
-The turn uses wrap-safe yaw error relative to the original heading; returning
-uses that same heading. Camera views during centering/turning/pausing do not count
-as new offices. After returning, line following resumes at once (an earlier version drove
-straight until a clean line gap was seen, and drove off the tape when the office was on a
-curve: lab-observed). The patch was already measured, so it is not counted twice. If a target
-is passed without delivering, the terminal says why (`NOT delivering to target office N: ...`). The third delivery stops immediately
-after returning to the route heading and prints the delivered-office summary.
+The delivery starts at the moment the office is counted (the robot is in `CROSS`):
+drive `PATCH_CENTER_DIST` straight on (heading held), stop, turn +90 deg, pause, turn back
+to the same heading, log `Delivered to office N (k of 3)`, then carry on in `CROSS`
+(straight on) until the tape is seen, then `LINE`. Turns slow down near the target angle
+(0.4 -> 0.15 rad/s) so they do not overshoot, and a turn that takes over 10 s is ended
+with a warning so the demo can never hang there. Camera views during the manoeuvre do not
+count as offices. If a target is passed without delivering, the terminal says why
+(`NOT delivering to target office N: ...`). The third delivery stops immediately after
+turning back and prints the delivered-office summary.
 
 Both camera topics **and odometry** must be fresh (within 1 second), including
 during a delivery maneuver. Otherwise publish zero velocity; resume when fresh.
@@ -175,17 +196,18 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `MAP` | 11 course colours | Office colours in driving order |
 | `SPEED`, `KP`, `KI`, `KD` | 0.05, 0.003, 0, 0 | D2 line following |
 | `MAX_TURN`, `TURN_SLOWDOWN` | 0.8, 0.6 | Limit turns and slow down in corners |
-| `LINE_MAX_JUMP` | 60 px | `/line_idx` is the brightest image column; near an office it can jump from the tape onto the bright patch (robot spun). Bigger jumps are ignored and the robot keeps its recent turn rate. Same as D2 |
-| `PATCH_LINE_MAX_JUMP` | 20 px | Same while a patch is in view (stops the steering creeping onto the patch on straight tape). Lower to 10 if it still turns entering a colour; raise to 30 if it loses the tape on curves near offices |
-| `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 5, 0.2 | With no patch in view, steady readings to accept a new tape position; smoothing of the held turn |
+| `LINE_MAX_JUMP`, `PATCH_LINE_MAX_JUMP`, `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 60 px, 20 px, 5, 0.2 | D2's guard against `/line_idx` jumps in `LINE` mode, unchanged (only matters while a patch is coming into view; on the patch `CROSS` ignores `/line_idx`) |
+| `HEADING_GAIN`, `HEADING_MAX_TURN` | 1.0, 0.3 rad/s | Holding the heading in `CROSS` and while driving onto an office |
+| `CROSS_MAX_DIST` | 0.60 m | Safety: back to line following if no tape colour is seen this far after a patch |
 | `PATCH_MAX_DIST` | blue/green/yellow 25, orange 40 | Per-colour RGB distance to count as that patch. Orange is far from the floor colour and was never detected at 25. Raise a colour's number if it is missed |
 | `LINE_MAX_DIST` | 25 | RGB distance to the calibrated line colour to confirm a real gap between offices |
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
-| `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps; long settings can miss short patches/gaps |
+| `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps. `LINE_CONFIRM_SECONDS` is also how long `CROSS` drives straight after the colour view shows tape again: raise it (1.5) if the robot swerves just after leaving a patch |
 | `CONFIDENT_P` | 0.8 | Terminal confidence label |
 | `DELIVER_P` | 0.7 | Minimum probability for delivery |
 | `PATCH_CENTER_DIST` | 0.10 m | Approach distance; adjust if before/after patch center |
-| `ANGULAR_SPEED`, `YAW_TOLERANCE` | 0.4 rad/s, 0.04 rad | Delivery turn control |
+| `ANGULAR_SPEED`, `MIN_ANGULAR_SPEED`, `TURN_GAIN` | 0.4, 0.15 rad/s, 1.0 | Delivery turns: fast far from the target angle, slower close to it |
+| `YAW_TOLERANCE`, `TURN_TIMEOUT` | 0.04 rad, 10 s | Delivery turn accuracy; a longer turn is ended with a warning |
 | `DELIVERY_PAUSE` | 2 s | Pause facing the office |
 
 ## Robot does not move
@@ -202,6 +224,10 @@ In a new **[PC]** terminal:
 - Topics missing on the PC: rerun setup network step 3; the machines must list
   each other's IP in `ROS_STATIC_PEERS` and share `ROS_DOMAIN_ID`. Open new terminals.
 - Robot turns away from the tape: flip the sign of `KP`; if it wobbles, reduce gain/speed.
+- Read the mode switches in the terminal (`CROSS`, `LINE`, `Office seen`, `Tape seen again`):
+  they say what the robot thinks it is on. `No tape colour 0.60 m after the patch` means the
+  floor after that patch does not match the calibrated `line` colour: recalibrate `line`.
+- Robot swerves just after leaving a patch: raise `LINE_CONFIRM_SECONDS` to 1.5.
 - Patches missed or colours wrong: recalibrate and inspect `color_monitor` output.
 - Offices counted twice: inspect unknown versus confirmed line readings and test
   the D2 confirmation timings. Do not compensate by changing the map.
@@ -221,8 +247,12 @@ python3 d4_mail_delivery/test_delivery.py
 ```
 
 Checks cover copied D2 logic, D1 table math, office wraparound, D2 patch/line switching,
-one measurement per office, all starting offices with synthetic clean observations,
-and callback stopping behavior with ROS stubs. Delivery tests also simulate yaw wraparound, all three targets, and completion. Python files are compiled and shell scripts syntax-checked locally.
+one measurement per office, delivery turns (yaw wraparound, timeout) and sensor gating.
+`test_node.py` drives the real node through its callbacks on a simulated straight course
+from every start office (patch colours from our lab calibration, a camera that turns
+`/line_idx` into a steady bright spot on bare patches): every run must stay on the tape,
+count each office once and deliver to the right three offices. Yesterday's node fails
+this test (spins at patches). Python files are compiled and shell scripts syntax-checked locally.
 ROS stubs do not test ROS transport. SSH/colcon/terminal launching, live plot GUI,
 real colour confusion, missed/double patch detection, steering, stale-topic and
 Ctrl+C stopping still require lab hardware. Also verify odometry freshness, approach distance, turn directions, tape reacquisition, and all three delivery stops.
