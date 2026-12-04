@@ -4,11 +4,11 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent/'src/mail_robot'))
-from mail_robot.logic import Delivery, angle_error, rotate_turn, validate_targets
+from mail_robot.logic import Delivery, angle_error, validate_targets
 
 
 def main():
-    for targets in ([2, 3], [2, 2, 3], [0, 3, 4], [2, 3, 12], [2, 3, 4, 5]):
+    for targets in ([2, 3], [2, 2, 3], [1, 3, 4], [2, 3, 13], [2, 3, 4, 5]):
         try:
             validate_targets(targets)
         except ValueError:
@@ -54,25 +54,6 @@ def main():
             assert delivery.step(pose, now) == (0, 0)
             assert not delivery.consider(3, 1, pose)
     assert delivery.remaining == []
-
-    # Driving onto the office holds the heading: drifted right (yaw < start) -> steer left.
-    stuck = Delivery([3, 7, 10])
-    assert stuck.consider(3, .9, (0, 0, 0))
-    speed, turn = stuck.step((0, 0, -.1), 0)
-    assert speed == .05 and turn > 0
-    # A turn that never reaches its angle (wheels slipping, /odom frozen) ends after the timeout,
-    # with a warning, instead of hanging the demo.
-    stuck.step((1, 0, 0), 0)
-    assert stuck.phase == 'TURN_LEFT'
-    for t in range(1, 200):
-        stuck.step((1, 0, 0), t*.1)
-        if stuck.phase != 'TURN_LEFT':
-            break
-    assert stuck.phase == 'PAUSE' and stuck.warning and 9.9 <= t*.1 <= 10.1
-    # Turns slow down near the target angle (less overshoot from /odom lag), never below 0.15.
-    assert rotate_turn(math.pi/2, 0, .4, .15, 1.0) == .4
-    assert abs(rotate_turn(.3, 0, .4, .15, 1.0) - .3) < 1e-12
-    assert rotate_turn(.05, 0, .4, .15, 1.0) == .15 and rotate_turn(-.05, 0, .4, .15, 1.0) == -.15
     print('Delivery geometry and completion checks passed.')
 
 

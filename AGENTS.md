@@ -67,10 +67,7 @@ folders. Package names differ, so all deliverables can be built side by side.
 
 ## Course map (Figure 1 of the PDF)
 
-**D4 uses our real course (user, Dec 4): offices 1..11 =
-blue, blue, yellow, green, green, orange, yellow, orange, blue, orange, yellow** (`FIRST_OFFICE = 1`
-in D4's `logic.py`). The PDF's sample map below is what D1-D3 use: offices 2..12 in driving order
-(office numbers increase; counter-clockwise in Figure 1, offices on
+Offices 2..12 in driving order (office numbers increase; counter-clockwise in Figure 1, offices on
 the robot's **left**, the loop wraps 12 -> 2):
 
 ```python
@@ -105,14 +102,6 @@ demo day).
   the node keeps its recent turn rate (only 20 px, `PATCH_LINE_MAX_JUMP`, while a patch is in
   view: 60 px steps let the steering creep onto the patch on straight tape); with no patch in view a new position is accepted after
   `LINE_REACQUIRE` (5) steady readings. Keep it in D2-D4.
-- **D4 exception (user decision, Dec 4):** once the colour view is not the tape for 4 frames (any
-  colour, recognised or not), D4 stops using `/line_idx` and drives straight, holding the `/odom`
-  heading (mode `CROSS`), until the tape colour is seen for 1 s, then line following (`LINE`,
-  PID with small KI/KD per the user). Office counting stays D2's `Route`. Lab: with the guard alone
-  the robot still turned hard right at colours and, after the first delivery, the guard locked
-  onto the patch's bright spot and the robot never found the tape again. The patches in
-  Figure 1 sit on straight tape, so going straight across them is safe. `d4_mail_delivery/test_node.py`
-  simulates this; keep it passing.
 - Known on our robot: blue and green read almost the same (~8 RGB units apart; every patch is
   60+ from the tape). Patch-vs-line detection is reliable, blue-vs-green is not.
 - **Copy `d2_full_route/src/route_follower/route_follower/logic.py` and `colors.py` (lab-tested)
