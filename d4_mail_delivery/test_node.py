@@ -75,7 +75,7 @@ def stubs():
         'rclpy.signals': {'SignalHandlerOptions': NS(NO=0)},
         'rclpy.utilities': {'remove_ros_args': lambda args=None: sys.argv if args is None else args},
         'std_msgs': {}, 'std_msgs.msg': {'UInt32': NS, 'Float64MultiArray': NS},
-        'geometry_msgs': {}, 'geometry_msgs.msg': {'TwistStamped': TwistStamped},
+        'geometry_msgs': {}, 'geometry_msgs.msg': {'TwistStamped': TwistStamped, 'Twist': NS},
         'nav_msgs': {}, 'nav_msgs.msg': {'Odometry': NS},
     }.items():
         module = types.ModuleType(name)

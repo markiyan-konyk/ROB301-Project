@@ -17,7 +17,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import Twist, TwistStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt32
 
@@ -77,6 +77,9 @@ YAW_TOLERANCE = 0.04     # [rad]
 TURN_TIMEOUT = 10.0      # [s] a delivery turn that takes longer is ended (and logged)
 DELIVERY_PAUSE = 2.0     # [s] facing the office
 
+CMD_VEL_STAMPED = True   # /cmd_vel type the robot driver listens to: True = TwistStamped (D2,
+                         # lab-tested). False = plain Twist. If /cmd_vel is nonzero but the robot
+                         # does not move, check: ros2 topic info /cmd_vel -v
 CONTROL_HZ = 20.0
 STALE_SECONDS = 1.0
 WARNING_INTERVAL = 2.0
@@ -122,7 +125,7 @@ class MailRobot(Node):
         self.pose = None
         self.line_time = self.rgb_time = self.odom_time = None
         self.last_warning = float('-inf')
-        self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
+        self.pub = self.create_publisher(TwistStamped if CMD_VEL_STAMPED else Twist, '/cmd_vel', 10)
         self.belief_pub = self.create_publisher(Float64MultiArray, '/belief', 10)
         self.create_timer(0.5, self.publish_belief)
         self.create_subscription(UInt32, '/line_idx', self.on_line, qos_profile_sensor_data)
@@ -257,10 +260,14 @@ class MailRobot(Node):
 
     # ---- control loop ----
     def publish_velocity(self, speed=0.0, turn=0.0):
-        msg = TwistStamped()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.twist.linear.x = float(speed)
-        msg.twist.angular.z = float(turn)
+        if CMD_VEL_STAMPED:
+            msg = TwistStamped()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            twist = msg.twist
+        else:
+            msg = twist = Twist()
+        twist.linear.x = float(speed)
+        twist.angular.z = float(turn)
         self.pub.publish(msg)
 
     def control(self):
