@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent/'src/mail_robot'))
-from mail_robot.logic import Delivery, angle_error, validate_targets
+from mail_robot.logic import Delivery, Realign, angle_error, validate_targets
 
 
 def main():
@@ -54,6 +54,32 @@ def main():
             assert delivery.step(pose, now) == (0, 0)
             assert not delivery.consider(3, 1, pose)
     assert delivery.remaining == []
+    # Colour -> tape: stop, turn on the spot onto the tape, creep, then normal.
+    r = Realign()
+    assert not any(r.observe(True, t) for t in range(5))          # tape only: nothing
+    for t in range(4):
+        assert not r.observe(False, t)                              # on a colour
+    assert not r.observe(True, 5) and not r.observe(True, 5.1)
+    assert r.observe(True, 5.2) and r.phase == 'STOP'               # 3 tape frames after it
+    assert r.step(5.3, 420, True) == (0, 0)                         # standing still
+    r.step(5.6, 420, True)
+    assert r.phase == 'ROTATE'
+    speed, turn = r.step(5.7, 420, True)                            # tape right of centre
+    assert speed == 0 and turn < 0                                  # turn right, on the spot
+    assert r.step(5.8, 600, True) == (0, 0)                         # far spot (280 px): not chased
+    assert r.step(5.9, 330, True) == (0, 0)                         # aligned: 2 readings
+    r.step(6.0, 325, True)
+    assert r.phase == 'SLOW' and r.step(6.5, 320, True) is None
+    r.step(7.1, 320, True)
+    assert r.phase is None                                          # back to normal speed
+    r = Realign()
+    for t in range(4):
+        r.observe(False, t)
+    for t in (5, 5.1, 5.2):
+        r.observe(True, t)
+    r.step(5.6, 500, True)
+    r.step(7.7, 500, True)
+    assert r.phase == 'SLOW'                                        # timeout: never hangs
     print('Delivery geometry and completion checks passed.')
 
 

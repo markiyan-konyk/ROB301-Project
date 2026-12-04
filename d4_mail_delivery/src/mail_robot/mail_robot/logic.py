@@ -362,3 +362,69 @@ class Delivery:
                 self.phase = 'TURN_BACK'
             return 0.0, 0.0
         return 0.0, 0.0
+
+
+class Realign:
+    """Colour -> tape: stop, turn on the spot until the tape is centred, creep on, then full speed.
+
+    Lab: between close offices the tape is only ~10 cm. The robot noticed the tape late, turned
+    too hard and was on the next colour before it had corrected. Phases:
+      None    normal line following
+      STOP    zero velocity for stop_seconds (let the robot settle)
+      ROTATE  turn on the spot towards /line_idx until it is within tolerance px of the centre
+              for `steady` new readings (or rotate_timeout). Readings further than max_error
+              from the centre are not taken as the tape (bright spot on a patch): no turning.
+      SLOW    the caller line-follows at its slow speed for slow_seconds, then None."""
+
+    def __init__(self, colour_frames=4, line_frames=3, stop_seconds=0.3, tolerance=25, steady=2,
+                 max_error=250, gain=0.003, min_turn=0.12, max_turn=0.3, rotate_timeout=2.0,
+                 slow_seconds=1.0, center=320):
+        self.colour_frames, self.line_frames = colour_frames, line_frames
+        self.stop_seconds, self.tolerance, self.steady = stop_seconds, tolerance, steady
+        self.max_error, self.gain = max_error, gain
+        self.min_turn, self.max_turn = min_turn, max_turn
+        self.rotate_timeout, self.slow_seconds, self.center = rotate_timeout, slow_seconds, center
+        self.phase = None
+        self.on_colour = False
+        self.colour_count = self.line_count = self.good = 0
+        self.since = None
+
+    def observe(self, is_tape, now):
+        """Call per colour frame (is_tape = calibrated tape colour). True: realignment started."""
+        if is_tape:
+            self.line_count += 1
+            self.colour_count = 0
+        else:
+            self.colour_count += 1
+            self.line_count = 0
+        if self.colour_count >= self.colour_frames:
+            self.on_colour = True
+        if self.on_colour and self.line_count >= self.line_frames and self.phase is None:
+            self.on_colour = False
+            self.phase, self.since, self.good = 'STOP', now, 0
+            return True
+        return False
+
+    def step(self, now, idx, new_reading):
+        """(speed, turn) during STOP/ROTATE; None when the caller should line-follow."""
+        if self.phase == 'STOP':
+            if now-self.since >= self.stop_seconds:
+                self.phase, self.since = 'ROTATE', now
+            return 0.0, 0.0
+        if self.phase == 'ROTATE':
+            error = self.center - idx
+            if new_reading:
+                self.good = self.good + 1 if abs(error) <= self.tolerance else 0
+            if self.good >= self.steady or now-self.since >= self.rotate_timeout:
+                self.phase, self.since = 'SLOW', now
+                return 0.0, 0.0
+            if abs(error) <= self.tolerance or abs(error) > self.max_error:
+                return 0.0, 0.0
+            return 0.0, math.copysign(max(self.min_turn, min(self.max_turn, self.gain*abs(error))), error)
+        if self.phase == 'SLOW' and now-self.since >= self.slow_seconds:
+            self.phase = None
+        return None
+
+    def reset(self):
+        self.phase = None
+        self.colour_count = self.line_count = self.good = 0

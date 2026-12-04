@@ -12,7 +12,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import (PID, LineGuard, Route, calibration_warnings, classify, confirmed_line, load_colors,
+from .logic import (PID, LineGuard, Realign, Route, calibration_warnings, classify, confirmed_line, load_colors,
                     sensors_fresh, valid_rgb, BayesFilter, Delivery, validate_targets)
 
 # ---- Tunable constants (Remote PC) ----
@@ -37,6 +37,14 @@ LINE_MAX_DIST = 25.0         # RGB distance to calibrated line; unknown is not a
 # ~80 % of the view and was never detected; 40 = ~65 %, like the others. Keep blue/green/yellow
 # at 25: half-visible patches land near yellow and would count as extra offices.
 PATCH_MAX_DIST = {'blue': 25.0, 'green': 25.0, 'yellow': 25.0, 'orange': 40.0}
+# Colour -> tape: stop, turn on the spot onto the tape, creep, then full speed (short tape pieces)
+REALIGN_LINE_FRAMES = 3      # tape-colour frames after a colour that start the realignment
+REALIGN_STOP_SECONDS = 0.3   # standing still first
+REALIGN_TOLERANCE = 25       # [px] tape this close to the centre counts as aligned
+REALIGN_MAX_TURN = 0.3       # [rad/s] turning on the spot (slows to 0.12 near the tape)
+REALIGN_TIMEOUT = 2.0        # [s] longest turn on the spot
+SLOW_SPEED = 0.025           # [m/s] creeping speed after the turn
+SLOW_SECONDS = 1.0           # creeping time, then SPEED again
 CONFIDENT_P = 0.8
 DELIVER_P = 0.7
 PATCH_CENTER_DIST = 0.10  # metres forward after a confident patch observation
@@ -74,6 +82,11 @@ class Localizer(Node):
         self.patch_in_view = True  # the robot starts on a patch
         self.held_turn = 0.0       # turn rate kept while /line_idx is not trusted
         self.ignored = 0           # ignored /line_idx readings since the last log line
+        self.realign = Realign(DEBOUNCE, REALIGN_LINE_FRAMES, REALIGN_STOP_SECONDS, REALIGN_TOLERANCE,
+                               max_turn=REALIGN_MAX_TURN, rotate_timeout=REALIGN_TIMEOUT,
+                               slow_seconds=SLOW_SECONDS, center=CENTER)
+        self.raw_idx = CENTER      # latest /line_idx, unfiltered (used while turning on the spot)
+        self.new_raw = False
         self.last_tick = time.monotonic()
         self.last_warning = float('-inf')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
@@ -87,6 +100,7 @@ class Localizer(Node):
     def on_line(self, msg):
         if 0 <= msg.data <= 639:
             self.line_time = time.monotonic()
+            self.raw_idx, self.new_raw = msg.data, True
             self.line_ok = self.guard.check(msg.data, self.patch_in_view)
             if self.line_ok:
                 self.line_idx = msg.data
@@ -106,6 +120,8 @@ class Localizer(Node):
             return
         if self.finished:
             return
+        if self.realign.observe(not self.patch_in_view, now):
+            self.get_logger().info('Tape after a colour: STOP, turn onto the tape, creep, then go')
         old_state = self.route.state
         measurement = self.route.observe(
             classify(msg.data, self.means, PATCH_MAX_DIST), now,
@@ -153,10 +169,25 @@ class Localizer(Node):
             self.pid.reset()
             self.held_turn = 0.0
             self.route.reset_pending()
+            self.realign.reset()
             if now-self.last_warning >= WARNING_INTERVAL:
                 self.get_logger().warning('STOPPED: waiting for fresh /line_idx AND /mean_img_rgb (<= 1 s).')
                 self.last_warning = now
             return
+        if self.realign.phase in ('STOP', 'ROTATE'):
+            speed, turn = self.realign.step(now, self.raw_idx, self.new_raw)
+            self.new_raw = False
+            self.publish_velocity(speed, turn)
+            if self.realign.phase == 'SLOW':     # aligned: line-follow from a clean start, slowly
+                self.get_logger().info(f'Aligned (tape at {self.raw_idx}): creeping {SLOW_SECONDS:.1f} s')
+                self.pid.reset()
+                self.held_turn = 0.0
+                self.was_holding = True
+                self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
+                self.line_ok = False
+            return
+        slow = self.realign.phase == 'SLOW'
+        self.realign.step(now, self.raw_idx, self.new_raw)
         if self.line_ok:
             if self.was_holding:
                 self.pid.previous = None   # no derivative kick from the readings we skipped
@@ -172,7 +203,7 @@ class Localizer(Node):
             self.ignored = 0
             self.last_warning = now
         # Slow down in turns so the robot can make the corners without losing the tape
-        speed = SPEED * (1.0 - TURN_SLOWDOWN * abs(turn) / MAX_TURN)
+        speed = (SLOW_SPEED if slow else SPEED) * (1.0 - TURN_SLOWDOWN * abs(turn) / MAX_TURN)
         self.publish_velocity(speed, turn)
 
     def stop(self):
