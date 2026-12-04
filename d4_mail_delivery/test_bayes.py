@@ -4,7 +4,7 @@ import math
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src/mail_robot'))
-from mail_robot.logic import (BayesFilter, Route, predict, update,
+from mail_robot.logic import (BLUE_GREEN_SAME_MODEL, BayesFilter, Route, motion_with_skip, predict, update,
                            MEASUREMENT_MODEL, normalize)
 
 MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green',
@@ -38,8 +38,31 @@ def main():
         bayes = BayesFilter(MAP)
         for step in range(33):
             bayes.observe(MAP[(start+step) % 11])
-        assert bayes.best()[0] == (start+32) % 11 + 2
+        assert bayes.best()[0] == (start+32) % 11 + 1
         assert math.isclose(sum(bayes.belief), 1)
+
+    # Our course (offices 1..11). Green read as blue (lab: they read alike): with the course
+    # table office 5 (green after green) stays near the delivery threshold (0.69 with Table 1,
+    # 0.61 with the skip model) on every lap; with blue = green it is comfortably above (0.79).
+    ours = ['blue', 'blue', 'yellow', 'green', 'green', 'orange', 'yellow', 'orange', 'blue', 'orange', 'yellow']
+    seen = ['blue' if c == 'green' else c for c in ours]
+    lowest = {}
+    for name, model in (('table', MEASUREMENT_MODEL), ('same', BLUE_GREEN_SAME_MODEL)):
+        bayes = BayesFilter(ours, model, motion_with_skip(.1))
+        lowest[name] = 1
+        for step in range(44):
+            bayes.observe(seen[step % 11])
+            if step >= 22 and step % 11 == 4:
+                lowest[name] = min(lowest[name], bayes.belief[4])
+    assert lowest['table'] < .65 and lowest['same'] > .75, lowest
+    for column in range(4):
+        assert math.isclose(sum(row[column] for row in BLUE_GREEN_SAME_MODEL.values()), 1)
+    assert math.isclose(sum(motion_with_skip(.1).values()), 1)
+    # One patch missed (not counted): the skip model finds the true office again within a lap.
+    bayes = BayesFilter(ours, BLUE_GREEN_SAME_MODEL, motion_with_skip(.1))
+    for step in list(range(15)) + list(range(16, 27)):           # office of step 15 never seen
+        bayes.observe(seen[step % 11])
+    assert bayes.best() == (26 % 11 + 1, bayes.belief[26 % 11]) and bayes.belief[26 % 11] > .6
 
     # The nodes use D2's Route unchanged, started in FOLLOW_LINE so the start patch is measured.
     route = Route(float('inf'), 4, .5, 1)

@@ -2,10 +2,11 @@
 
 Three driving modes, one at a time (every switch is logged):
   START  stopped; reads the colour under the camera once (the start office, if it is one)
-  CROSS  on a colour patch: drive straight, holding the /odom heading; /line_idx is ignored.
-         Ends when the camera sees the tape again (D2's line confirmation).
-  LINE   on the tape: D2's PID line following. A confirmed patch -> one office: Bayes update,
-         maybe a delivery (stop on the office, 90 deg left, pause, back), then CROSS.
+  CROSS  the camera does not see the tape (a patch, recognised or not): drive straight, holding
+         the /odom heading; /line_idx is ignored. Ends when the tape is seen again for 1 s.
+  LINE   on the tape: PID line following on /line_idx.
+Counting offices is separate (D2's Route, colour-based): a recognised patch -> one office ->
+Bayes update -> maybe a delivery (stop on the office, 90 deg left, pause, back), then CROSS on.
 """
 import argparse
 import math
@@ -20,20 +21,22 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt32
 
-from .logic import (PID, BayesFilter, Delivery, LineGuard, Route, calibration_warnings, classify,
+from .logic import (BLUE_GREEN_SAME_MODEL, FIRST_OFFICE, MEASUREMENT_MODEL, PID, BayesFilter, motion_with_skip, Delivery, LineGuard, Route, calibration_warnings, classify,
                     confirmed_line, heading_turn, load_colors, sensors_fresh, valid_rgb,
                     validate_targets)
 
 # ---- Tunable constants (Remote PC) ----
-# Course map: colours of offices 2..12 in driving order (announced on demo day).
-MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
-#        2         3        4       5         6         7        8       9         10        11       12
+# Course map: colours of offices 1..11 in driving order (numbers increase, offices on the left,
+# 11 wraps to 1). Our course, not the PDF's sample map.
+MAP = ['blue', 'blue', 'yellow', 'green', 'green', 'orange', 'yellow', 'orange', 'blue', 'orange', 'yellow']
+#        1       2       3         4        5        6         7         8         9       10        11
 
-# Line following (D2's lab-tuned values)
+# Line following: PID on the error 320 - /line_idx [px], updated once per /line_idx reading
 SPEED = 0.05           # forward speed on straight tape [m/s]
-KP = 0.003             # [rad/s per pixel]; was 0.002, too weak in the corners
-KI = 0.0
-KD = 0.0
+KP = 0.003             # [rad/s per px]; D2 lab value (0.002 lost the tape in corners)
+KI = 0.001             # [rad/s per px*s]; removes the lag in long corners (sim: half the drift)
+KD = 0.0003            # [rad/s per px/s]; damping. Set KI = KD = 0 for D2's lab-tested P control
+PID_MAX_DT = 0.2       # [s] longer gaps between readings count as this (no integral jump)
 MAX_TURN = 0.8         # [rad/s]; was 0.5
 TURN_SLOWDOWN = 0.6    # in the sharpest turn, speed drops to (1 - 0.6) = 40% of SPEED
 LINE_MAX_JUMP = 60     # [px] a bigger /line_idx jump is not the tape: ignore it, keep the turn
@@ -45,7 +48,7 @@ CENTER = 320
 # Colour detection (D2)
 DEBOUNCE = 4                 # consecutive frames needed to switch between patch and line
 PATCH_CONFIRM_SECONDS = 0.5  # sustained patch readings before counting an office
-LINE_CONFIRM_SECONDS = 1.0   # sustained tape/floor readings before the patch is over (CROSS ends)
+LINE_CONFIRM_SECONDS = 1.0   # sustained tape readings before the patch is over (CROSS ends)
 LINE_MAX_DIST = 25.0         # RGB distance to the calibrated line colour to count as tape/floor
 # RGB distance to a patch's calibrated colour to count as that patch (orange is far from the
 # floor colour and was never detected at 25; the others stay at 25, see AGENTS.md).
@@ -59,8 +62,13 @@ CROSS_MAX_DIST = 0.60    # [m] safety: if the tape colour is still not seen this
 START_FRAMES = 10        # colour frames read while standing still at the start
 
 # Localization and delivery
+BLUE_GREEN_SAME = True   # blue/green readings count as "blue or green" (they read alike on our
+                         # robot). False: use the course's Table 2 as it is
+MISSED_PATCH_P = 0.10    # chance a patch was driven over without its colour being counted;
+                         # lets the filter recover from a missed office. 0 = course Table 1
 CONFIDENT_P = 0.8        # terminal label only
-DELIVER_P = 0.7          # deliver when p(best office) >= this and it is a remaining target
+DELIVER_P = 0.6          # deliver when p(best office) >= this and it is a remaining target.
+                         # Sim: 0.5 delivers to the wrong office noticeably more often
 PATCH_CENTER_DIST = 0.10 # [m] driven on after the office is detected, to stop on it
 ANGULAR_SPEED = 0.4      # [rad/s] delivery turns, far from the target angle
 MIN_ANGULAR_SPEED = 0.15 # [rad/s] delivery turns, close to the target angle
@@ -75,14 +83,16 @@ WARNING_INTERVAL = 2.0
 
 
 class MailRobot(Node):
-    def __init__(self, targets):
+    def __init__(self, targets, deliver=True):
         super().__init__('mail_robot')
+        self.deliver_mail = deliver   # False: drive_test, drive and localize only
         self.means, warning = load_colors()
         if warning:
             self.get_logger().warning(warning)
         for warning in calibration_warnings(self.means):
             self.get_logger().warning(warning)
-        self.bayes = BayesFilter(MAP)
+        self.bayes = BayesFilter(MAP, BLUE_GREEN_SAME_MODEL if BLUE_GREEN_SAME else MEASUREMENT_MODEL,
+                                 motion_with_skip(MISSED_PATCH_P))
         self.delivery = Delivery(targets, DELIVER_P, PATCH_CENTER_DIST, SPEED, ANGULAR_SPEED,
                                  YAW_TOLERANCE, DELIVERY_PAUSE, MIN_ANGULAR_SPEED, TURN_GAIN,
                                  TURN_TIMEOUT, HEADING_GAIN, HEADING_MAX_TURN)
@@ -94,18 +104,23 @@ class MailRobot(Node):
         self.heading = None        # yaw held in CROSS
         self.cross_from = None     # (x, y) where the current CROSS started
         self.color = 'line'        # latest classified camera colour
+        self.tape_frames = self.not_tape_frames = 0   # consecutive tape / not-tape colour frames
+        self.tape_since = None     # time of the first of those tape frames
+        self.no_tape_seen = False  # after the CROSS_MAX_DIST safety, until the tape is seen
         self.finished = False
         self.pid = PID(KP, KI, KD, MAX_TURN)
         self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, CENTER, PATCH_LINE_MAX_JUMP)
         self.line_idx = CENTER
         self.line_ok = False       # latest /line_idx is the tape
+        self.new_reading = False   # a /line_idx reading arrived that the PID has not used yet
+        self.pid_time = None       # time of the PID's last update
+        self.turn = 0.0            # last PID output
         self.was_holding = True    # the last control tick ignored /line_idx
         self.patch_in_view = True
         self.held_turn = 0.0       # turn rate kept while /line_idx is not trusted (LINE only)
         self.ignored = 0           # ignored /line_idx readings since the last log line
         self.pose = None
         self.line_time = self.rgb_time = self.odom_time = None
-        self.last_tick = time.monotonic()
         self.last_warning = float('-inf')
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.belief_pub = self.create_publisher(Float64MultiArray, '/belief', 10)
@@ -114,8 +129,8 @@ class MailRobot(Node):
         self.create_subscription(Float64MultiArray, '/mean_img_rgb', self.on_rgb, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_timer(1/CONTROL_HZ, self.control)
-        self.get_logger().info(f'Targets: {self.delivery.remaining}. Uniform belief. '
-                               'Waiting for /line_idx, /mean_img_rgb and /odom.')
+        what = f'Targets: {self.delivery.remaining}' if deliver else 'DRIVE TEST: no deliveries'
+        self.get_logger().info(f'{what}. Uniform belief. Waiting for /line_idx, /mean_img_rgb and /odom.')
 
     # ---- sensors ----
     def fresh(self, now):
@@ -141,6 +156,7 @@ class MailRobot(Node):
         self.line_ok = self.guard.check(msg.data, self.patch_in_view)
         if self.line_ok:
             self.line_idx = msg.data
+            self.new_reading = True
         else:
             self.ignored += 1
 
@@ -149,7 +165,7 @@ class MailRobot(Node):
             return
         now = time.monotonic()
         if not self.fresh(now):
-            self.route.reset_pending()   # frames across a sensor dropout are not consecutive
+            self.reset_pending()         # frames across a sensor dropout are not consecutive
         self.rgb_time = now
         if self.finished or not self.fresh(now):
             return
@@ -162,15 +178,32 @@ class MailRobot(Node):
                 self.start()
             return
         if self.delivery.phase != 'FOLLOW':
-            self.route.reset_pending()   # turning on the spot: these views are not offices
+            self.reset_pending()         # turning on the spot: these views are not offices
             return
-        before = self.route.state
+        # Steering: tape or not (any colour, recognised or not)
+        if line:
+            self.no_tape_seen = False
+            self.not_tape_frames = 0
+            self.tape_frames += 1
+            self.tape_since = now if self.tape_since is None else self.tape_since
+        else:
+            self.tape_frames, self.tape_since = 0, None
+            self.not_tape_frames += 1
+        # Counting: D2's Route, one measurement per recognised patch
         measurement = self.route.observe(self.color, now, line)
-        if measurement is not None:      # tape -> patch: one office
-            self.start_cross(f'Office seen ({measurement})')
+        not_tape = self.not_tape_frames >= DEBOUNCE and not self.no_tape_seen
+        if self.mode == 'LINE' and (not_tape or measurement is not None):
+            self.start_cross('Not the tape' if measurement is None else f'Office seen ({measurement})')
+        if measurement is not None:
             self.on_measurement(measurement)
-        elif before == 'ON_PATCH' and self.route.state == 'FOLLOW_LINE':
+        if (self.mode == 'CROSS' and self.tape_frames >= DEBOUNCE
+                and now-self.tape_since >= LINE_CONFIRM_SECONDS):
             self.start_line('Tape seen again')
+
+    def reset_pending(self):
+        self.route.reset_pending()
+        self.tape_frames = self.not_tape_frames = 0
+        self.tape_since = None
 
     # ---- mode switches ----
     def start(self):
@@ -184,8 +217,6 @@ class MailRobot(Node):
 
     def start_cross(self, why):
         self.mode = 'CROSS'
-        self.route.state = 'ON_PATCH'
-        self.route.reset_pending()
         self.heading = self.pose[2]
         self.cross_from = self.pose[:2]
         self.get_logger().info(f'{why}: CROSS, straight on at heading '
@@ -193,12 +224,11 @@ class MailRobot(Node):
 
     def start_line(self, why):
         self.mode = 'LINE'
-        self.route.state = 'FOLLOW_LINE'
-        self.route.reset_pending()
         self.pid.reset()
-        self.held_turn = 0.0
+        self.pid_time = None
+        self.turn = self.held_turn = 0.0
         self.was_holding = True
-        self.line_ok = False             # steer only on /line_idx readings from now on
+        self.line_ok = self.new_reading = False   # steer only on /line_idx readings from now on
         self.guard = LineGuard(LINE_MAX_JUMP, LINE_REACQUIRE, self.guard.good, PATCH_LINE_MAX_JUMP)
         self.get_logger().info(f'{why}: LINE, following the tape')
 
@@ -212,11 +242,13 @@ class MailRobot(Node):
         self.bayes.observe(measurement)
         self.publish_belief()
         self.get_logger().info(f'Patch {self.bayes.patches}: measurement={measurement}')
-        for office, probability in enumerate(self.bayes.belief, 2):
+        for office, probability in enumerate(self.bayes.belief, FIRST_OFFICE):
             self.get_logger().info(f'Office {office:2}: {probability:.3f} {"#" * round(40*probability)}')
         office, probability = self.bayes.best()
         confident = ' CONFIDENT' if probability > CONFIDENT_P else ''
         self.get_logger().info(f'Best guess: office {office} (p = {probability:.2f}){confident}')
+        if not self.deliver_mail:
+            return
         if self.delivery.consider(office, probability, self.pose):
             self.get_logger().info(f'DELIVERING to office {office}: {PATCH_CENTER_DIST:.2f} m on, then turn')
         elif office in self.delivery.remaining:
@@ -233,16 +265,15 @@ class MailRobot(Node):
 
     def control(self):
         now = time.monotonic()
-        dt = max(now-self.last_tick, 1e-6)
-        self.last_tick = now
         if self.finished:
             self.publish_velocity()
             return
         if not self.fresh(now):
             self.publish_velocity()
             self.pid.reset()
-            self.held_turn = 0.0
-            self.route.reset_pending()
+            self.pid_time = None
+            self.turn = self.held_turn = 0.0
+            self.reset_pending()
             if now-self.last_warning >= WARNING_INTERVAL:
                 self.get_logger().warning('STOPPED: waiting for fresh /line_idx, /mean_img_rgb AND /odom (<= 1 s).')
                 self.last_warning = now
@@ -261,8 +292,10 @@ class MailRobot(Node):
                 return
             self.get_logger().warning(f'No tape colour {CROSS_MAX_DIST:.2f} m after the patch: '
                                       'following the line anyway. Recalibrate "line" if this repeats.')
+            self.route.state = 'FOLLOW_LINE'   # count the next recognised patch
+            self.no_tape_seen = True           # only a recognised patch starts CROSS until then
             self.start_line('Safety')
-        self.follow_line(now, dt)
+        self.follow_line(now)
 
     def deliver(self, now):
         speed, turn = self.delivery.step(self.pose, now)
@@ -280,14 +313,19 @@ class MailRobot(Node):
             else:
                 self.cross_from = self.pose[:2]   # still on the office: CROSS on at the same heading
 
-    def follow_line(self, now, dt):
-        """D2's line following (lab-tested), unchanged."""
+    def follow_line(self, now):
+        """D2's line following, with the PID updated once per new /line_idx reading."""
         if self.line_ok:
             if self.was_holding:
                 self.pid.previous = None   # no derivative kick from the readings we skipped
             self.was_holding = False
-            turn = self.pid.update(CENTER-self.line_idx, dt)
-            self.held_turn += HOLD_SMOOTHING * (turn - self.held_turn)
+            if self.new_reading:           # the camera is slower than this loop: a repeated
+                # reading would make the derivative spike, so update only on new readings
+                pid_dt = PID_MAX_DT if self.pid_time is None else min(now-self.pid_time, PID_MAX_DT)
+                self.turn = self.pid.update(CENTER-self.line_idx, max(pid_dt, 1e-3))
+                self.held_turn += HOLD_SMOOTHING * (self.turn - self.held_turn)
+                self.pid_time, self.new_reading = now, False
+            turn = self.turn
         else:
             turn = self.held_turn      # /line_idx jumped onto a patch: keep turning as before
             self.was_holding = True
@@ -314,10 +352,19 @@ def main(args=None):
         validate_targets(options.targets)
     except ValueError as exc:
         parser.error(str(exc))
+    run(args, options.targets, deliver=True)
+
+
+def drive_main(args=None):
+    """ros2 run mail_robot drive_test: the same driving and localization, never delivers."""
+    run(args, [FIRST_OFFICE, FIRST_OFFICE+1, FIRST_OFFICE+2], deliver=False)
+
+
+def run(args, targets, deliver):
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
     try:
-        node = MailRobot(options.targets)
+        node = MailRobot(targets, deliver)
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

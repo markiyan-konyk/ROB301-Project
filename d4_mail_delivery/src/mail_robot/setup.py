@@ -17,6 +17,7 @@ setup(
     license='Proprietary',
     entry_points={'console_scripts': [
         'mail_robot = mail_robot.mail_robot:main',
+        'drive_test = mail_robot.mail_robot:drive_main',
         'belief_plot = mail_robot.belief_plot:main',
         'calibrate_colors = mail_robot.colors:calibrate_main',
         'color_monitor = mail_robot.colors:monitor_main',

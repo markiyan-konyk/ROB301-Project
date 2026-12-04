@@ -258,6 +258,8 @@ def update_likelihood(p, likelihood):
         raise ValueError("Belief and likelihood must have the same length.")
     return normalize([mass * chance for mass, chance in zip(p, likelihood)])
 
+FIRST_OFFICE = 1   # our course numbers its 11 offices 1..11 (the PDF's sample map used 2..12)
+
 # ---- Course Table 1 and Table 2 (measurement rows, true-colour columns) ----
 COLORS = ('blue', 'green', 'yellow', 'orange')
 MOTION_MODEL = {-1: (0.85, 0.10, 0.05), 0: (0.05, 0.90, 0.05), 1: (0.05, 0.10, 0.85)}
@@ -268,12 +270,37 @@ MEASUREMENT_MODEL = {
     'orange': (0.05, 0.05, 0.15, 0.60),
     'nothing': (0.10, 0.10, 0.10, 0.10),
 }
+# Blue and green read almost the same on our robot (AGENTS.md). With this model a blue or green
+# reading only says "blue or green": no evidence for either. With the course table, green read as
+# blue left a green office after a green office stuck below the delivery threshold forever.
+BLUE_GREEN_SAME_MODEL = dict(MEASUREMENT_MODEL, blue=(0.40, 0.40, 0.05, 0.05),
+                             green=(0.40, 0.40, 0.05, 0.05))
 
 
 def predict(p, u):
     if u not in MOTION_MODEL:
         raise ValueError('Command must be -1, 0, or +1.')
     return predict_cyclic(p, MOTION_MODEL[u])
+
+
+def motion_with_skip(skip):
+    """Table 1 (u = +1) plus a chance that a patch was driven over without being counted.
+
+    Table 1 only allows -1, 0, +1 offices per counted patch; after one missed patch the belief
+    confidently tracked the wrong office (sim: wrong-office deliveries in 30 % of runs with
+    10 % of patches missed; 7 % with this). Returns {offset: probability}."""
+    back, stay, step = MOTION_MODEL[1]
+    return {-1: back, 0: stay, 1: step-skip, 2: skip}
+
+
+def predict_offsets(p, motion):
+    """Cyclic prediction with {offset: probability}."""
+    p = normalize(p)
+    result = [0.0] * len(p)
+    for source, mass in enumerate(p):
+        for offset, probability in motion.items():
+            result[(source + offset) % len(p)] += mass * probability
+    return normalize(result)
 
 
 def update(p, z, office_map, model=MEASUREMENT_MODEL):
@@ -283,23 +310,25 @@ def update(p, z, office_map, model=MEASUREMENT_MODEL):
 
 
 class BayesFilter:
-    def __init__(self, office_map):
+    def __init__(self, office_map, model=MEASUREMENT_MODEL, motion=None):
         if len(office_map) != 11 or any(c not in COLORS for c in office_map):
-            raise ValueError('MAP must contain 11 office colours, offices 2..12.')
+            raise ValueError(f'MAP must contain 11 office colours, offices {FIRST_OFFICE}..{FIRST_OFFICE+10}.')
         self.office_map = list(office_map)
+        self.model = model
+        self.motion = dict(zip((-1, 0, 1), MOTION_MODEL[1])) if motion is None else motion
         self.belief = [1/11]*11
         self.patches = 0
 
     def observe(self, measurement):
         if self.patches:
-            self.belief = predict(self.belief, 1)
-        self.belief = update(self.belief, measurement, self.office_map)
+            self.belief = predict_offsets(self.belief, self.motion)
+        self.belief = update(self.belief, measurement, self.office_map, self.model)
         self.patches += 1
         return self.belief
 
     def best(self):
         index = max(range(11), key=self.belief.__getitem__)
-        return index+2, self.belief[index]
+        return index+FIRST_OFFICE, self.belief[index]
 
 
 def angle_error(target, current):
@@ -324,8 +353,8 @@ def rotate_turn(target_yaw, yaw, max_speed, min_speed, gain):
 def validate_targets(targets):
     targets = list(targets)
     if len(targets) != 3 or len(set(targets)) != 3 or any(
-            not isinstance(n, int) or not 2 <= n <= 12 for n in targets):
-        raise ValueError('Provide three distinct target offices, each in 2..12.')
+            not isinstance(n, int) or not FIRST_OFFICE <= n <= FIRST_OFFICE+10 for n in targets):
+        raise ValueError(f'Provide three distinct target offices, each in {FIRST_OFFICE}..{FIRST_OFFICE+10}.')
     return targets
 
 

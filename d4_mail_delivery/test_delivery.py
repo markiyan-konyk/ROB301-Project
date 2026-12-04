@@ -8,7 +8,7 @@ from mail_robot.logic import Delivery, angle_error, rotate_turn, validate_target
 
 
 def main():
-    for targets in ([2, 3], [2, 2, 3], [1, 3, 4], [2, 3, 13], [2, 3, 4, 5]):
+    for targets in ([2, 3], [2, 2, 3], [0, 3, 4], [2, 3, 12], [2, 3, 4, 5]):
         try:
             validate_targets(targets)
         except ValueError:

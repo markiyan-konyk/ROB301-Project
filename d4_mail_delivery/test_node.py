@@ -24,7 +24,7 @@ NS = types.SimpleNamespace
 LAB = {'blue': [186.5, 181.6, 183.2], 'green': [184.7, 189.3, 184.2],
        'yellow': [199.6, 170.6, 151.8], 'orange': [250.3, 124.9, 101.3],
        'line': [150.8, 133.5, 140.9]}
-MAP = ['yellow', 'green', 'blue', 'orange', 'orange', 'green', 'blue', 'orange', 'yellow', 'green', 'blue']
+MAP = None   # the node's MAP, set in main()
 PATCH_LEN, SPACING, FIRST = 0.20, 0.70, 0.10
 RGB_VIEW, LINE_VIEW = (0.12, 0.27), (0.08, 0.17)   # metres ahead of the robot
 SPOT = 600                                          # /line_idx on a bare patch
@@ -85,8 +85,9 @@ def stubs():
 
 
 class Course:
-    def __init__(self, start_office, first=FIRST, n=30):
-        self.patches = [(first + k*SPACING, first + k*SPACING + PATCH_LEN, 2 + (start_office-2+k) % 11)
+    def __init__(self, start_office, first=FIRST, n=45, hidden=()):
+        self.hidden = hidden    # patch numbers whose colour the camera does not recognise
+        self.patches = [(first + k*SPACING, first + k*SPACING + PATCH_LEN, 1 + (start_office-1+k) % 11)
                         for k in range(n)]
 
     def nearest_office(self, x):
@@ -110,8 +111,13 @@ class Course:
 
     def rgb(self, pose):
         share, office = self.patch_share(pose, RGB_VIEW)
-        color = MAP[office-2] if office else 'line'
-        return [share*a + (1-share)*b for a, b in zip(LAB[color], LAB['line'])]
+        color = MAP[office-1] if office else 'line'
+        patch_rgb = LAB[color]
+        if office and any(p[2] == office and k in self.hidden for k, p in enumerate(self.patches)
+                          if p[0] <= pose[0] + RGB_VIEW[1] and pose[0] <= p[1]):
+            # glare: 12 % brighter is outside every colour gate, but still clearly not the tape
+            patch_rgb = [min(255, 1.12*a) for a in patch_rgb]
+        return [share*a + (1-share)*b for a, b in zip(patch_rgb, LAB['line'])]
 
     def line_idx(self, pose, rng):
         x, y, yaw = pose
@@ -131,10 +137,10 @@ def odom(pose):
                               orientation=NS(x=0., y=0., z=math.sin(yaw/2), w=math.cos(yaw/2)))))
 
 
-def drive(node_module, start_office, targets, seconds=400, seed=0, first=FIRST):
+def drive(node_module, start_office, targets, seconds=900, seed=0, first=FIRST, hidden=()):
     """Run the node on the course. Returns a summary dict."""
     rng = random.Random(seed)
-    course = Course(start_office, first)
+    course = Course(start_office, first, hidden=hidden)
     clock = [100.0]
     with patch.object(node_module.time, 'monotonic', lambda: clock[0]), \
          patch.object(node_module.time, 'sleep', lambda _: None), \
@@ -173,6 +179,8 @@ def drive(node_module, start_office, targets, seconds=400, seed=0, first=FIRST):
 def main():
     with patch.dict(sys.modules, stubs()):
         node_module = importlib.import_module('mail_robot.mail_robot')
+        global MAP
+        MAP = node_module.MAP
 
         # 1. Stops without sensors; START reads the start office while standing still.
         clock = [100.0]
@@ -217,14 +225,27 @@ def main():
             assert all(m.header.stamp == 'timestamp' for m in robot.pub.messages)
 
         # 4. Starting on the tape instead of an office: no start measurement, still works.
-        r = drive(node_module, 2, [3, 7, 10], first=0.45)
+        r = drive(node_module, 1, [3, 7, 10], first=0.45)
         assert r['finished'] and r['measured'] == r['passed']
         assert any(m.startswith('Start: no office colour') for m in r['node'].log)
 
-        # 5. Whole demo from every start office, several target sets.
+        # 5. A patch whose colour is not recognised (glare on office 2): still crossed straight
+        # (the view is not the tape), and it still ends at the right offices.
+        r = drive(node_module, 1, [3, 7, 10], hidden=(1,))
+        assert r['finished'] and all(said == at for said, at in r['deliveries']), r['deliveries']
+        assert r['worst_offset'] < 0.03
+
+        # 6. drive_test: same driving, counts every office, never delivers.
+        with patch.object(node_module.MailRobot, '__init__',
+                          lambda self, targets, deliver=True, _init=node_module.MailRobot.__init__:
+                          _init(self, targets, deliver=False)):
+            r = drive(node_module, 4, [5, 6, 7], seconds=200)
+        assert not r['deliveries'] and r['measured'] == r['passed'] > 5 and r['worst_offset'] < .03
+
+        # 7. Whole demo from every start office, several target sets.
         cases = 0
-        for start in range(2, 13):
-            for targets in ([3, 7, 10], [12, 2, 5], [4, 8, 11], [6, 9, 12]):
+        for start in range(1, 12):
+            for targets in ([3, 7, 10], [11, 1, 5], [4, 8, 11], [6, 9, 2]):
                 r = drive(node_module, start, targets, seed=start)
                 label = f'start {start}, targets {targets}'
                 assert r['finished'] and r['stopped'], (label, r['node'].log[-5:])

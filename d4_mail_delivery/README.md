@@ -14,7 +14,7 @@ just before an office: then the first measurement is the next office.
 ## Demo day checklist
 
 1. Edit `MAP` at the top of `src/mail_robot/mail_robot/mail_robot.py` to match the announced map.
-2. Enter the three target offices at the setup prompt (each 2..12, no repeats).
+2. Enter the three target offices at the setup prompt (each 1..11, no repeats).
 3. Place the robot on its assigned starting patch, facing increasing office numbers, offices on its left.
 4. Press Enter to start. On the second attempt, the course permits placing the robot back on the line by hand with a small penalty.
 
@@ -24,9 +24,16 @@ With bringup and camera already running, open a **new [PC] terminal**. Calibrati
 is stationary; run it once per lighting setup. Close the other driving demo first.
 
 ```bash
-ros2 run mail_robot calibrate_colors
-ros2 run mail_robot mail_robot 3 7 10
+ros2 run mail_robot calibrate_colors      # [PC] colours: robot on each colour + tape, Enter
+ros2 run mail_robot drive_test            # [PC] driving only: same node, never delivers
+ros2 run mail_robot mail_robot 3 7 10     # [PC] the demo: three target offices, each 1..11
 ```
+
+`drive_test` follows the tape, crosses patches straight, counts offices and prints the belief,
+so you can check driving and localization before trying deliveries. `drive_test` is a new
+executable: after pulling, rebuild once (`bash d4_mail_delivery/setup.sh <PI_IP>`, or
+[PC] `cd ~/ros2_ws && colcon build --symlink-install --packages-select mail_robot`), then
+open a new terminal.
 
 In another **[PC] terminal**, show the live belief:
 
@@ -86,8 +93,9 @@ and `/odom` are visible on the PC before beginning.
 
 ## How localization works
 
-`MAP` at the top of the demo node lists the colours of offices 2..12 in driving
-order, wrapping 12 to 2. Start with equal probability for all offices. The starting
+`MAP` at the top of the demo node lists the colours of offices 1..11 in driving
+order, wrapping 11 to 1 (our course: blue, blue, yellow, green, green, orange, yellow,
+orange, blue, orange, yellow). Start with equal probability for all offices. The starting
 patch causes an **update only**; each later detected patch causes one +1 prediction
 and one update. `logic.py` contains the D1 Table 1 motion probabilities and Table 2
 measurement probabilities. These are course defaults, not measured robot accuracy.
@@ -194,7 +202,9 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | Constant | Starting value | Purpose |
 | --- | --- | --- |
 | `MAP` | 11 course colours | Office colours in driving order |
-| `SPEED`, `KP`, `KI`, `KD` | 0.05, 0.003, 0, 0 | D2 line following |
+| `SPEED`, `KP`, `KI`, `KD` | 0.05, 0.003, 0.001, 0.0003 | PID line following, updated once per `/line_idx` reading. KI removes the lag in corners; set KI = KD = 0 for D2's lab-tested P control if it wobbles |
+| `BLUE_GREEN_SAME` | True | Blue and green readings count as "blue or green" (they read alike on our robot). With the course table, green read as blue kept office 5 (green after green) near the threshold every lap |
+| `MISSED_PATCH_P` | 0.10 | Chance a patch was driven over uncounted; lets localization recover from a missed office instead of tracking the wrong one |
 | `MAX_TURN`, `TURN_SLOWDOWN` | 0.8, 0.6 | Limit turns and slow down in corners |
 | `LINE_MAX_JUMP`, `PATCH_LINE_MAX_JUMP`, `LINE_REACQUIRE`, `HOLD_SMOOTHING` | 60 px, 20 px, 5, 0.2 | D2's guard against `/line_idx` jumps in `LINE` mode, unchanged (only matters while a patch is coming into view; on the patch `CROSS` ignores `/line_idx`) |
 | `HEADING_GAIN`, `HEADING_MAX_TURN` | 1.0, 0.3 rad/s | Holding the heading in `CROSS` and while driving onto an office |
@@ -204,7 +214,7 @@ Edit the marked constants at the top of `src/mail_robot/mail_robot/mail_robot.py
 | `DEBOUNCE` | 4 | Minimum consecutive frames per transition |
 | `PATCH_CONFIRM_SECONDS`, `LINE_CONFIRM_SECONDS` | 0.5, 1.0 | Reject brief detections and gaps. `LINE_CONFIRM_SECONDS` is also how long `CROSS` drives straight after the colour view shows tape again: raise it (1.5) if the robot swerves just after leaving a patch |
 | `CONFIDENT_P` | 0.8 | Terminal confidence label |
-| `DELIVER_P` | 0.7 | Minimum probability for delivery |
+| `DELIVER_P` | 0.6 | Minimum probability for delivery (lower delivers sooner but to the wrong office more often) |
 | `PATCH_CENTER_DIST` | 0.10 m | Approach distance; adjust if before/after patch center |
 | `ANGULAR_SPEED`, `MIN_ANGULAR_SPEED`, `TURN_GAIN` | 0.4, 0.15 rad/s, 1.0 | Delivery turns: fast far from the target angle, slower close to it |
 | `YAW_TOLERANCE`, `TURN_TIMEOUT` | 0.04 rad, 10 s | Delivery turn accuracy; a longer turn is ended with a warning |
